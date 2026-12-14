@@ -54,9 +54,11 @@ module ToHashCatalog
   end
 
   # Every class that encodes a part of a message.
+  # The library's codec classes: those named under RIP::, so a class a
+  # test makes is not counted.
   def self.codec_classes
     ObjectSpace.each_object(Class).select do |c|
-      c <= RIP::Message || (c < RIP::Entry) || (c < RIP::Auth::Base)
+      c.name&.start_with?('RIP::') && (c <= RIP::Message || (c < RIP::Entry) || (c < RIP::Auth::Base))
     end
   end
 end

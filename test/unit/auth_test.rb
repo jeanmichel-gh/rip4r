@@ -78,6 +78,33 @@ class Auth_Test < Test::Unit::TestCase
     assert_instance_of Auth::Unknown, a
   end
 
+  # Types are found through a registry (protocol-conventions.md, part
+  # 1): the two RFC 2453 and RFC 4822 define, and Unknown for the rest.
+  def test_the_types_come_from_a_registry
+    assert_equal({ 2 => RIP::Auth::Password, 3 => RIP::Auth::Crypto }, RIP::Auth.by_type)
+    assert_equal({ password: RIP::Auth::Password, crypto: RIP::Auth::Crypto }, RIP::Auth.by_key)
+    assert_equal RIP::Auth::Unknown, RIP::Auth.class_for(9)
+    assert_raise(ArgumentError) { RIP::Auth.class_for(:sha512) }
+  end
+
+  # A type registered later is read as its own class, from octets, a
+  # Hash and inside a message.
+  class Later < RIP::Auth::Unknown
+  end
+
+  def test_a_registered_type_is_read_as_its_class
+    RIP::Auth.register(200, :later, Later)
+    octets = RIP::Auth.new(type: 200, value: 'x'.b * 16).encode
+    assert_instance_of Later, RIP::Auth.new(octets)
+    assert_instance_of Later, RIP::Auth.new(type: 200, value: 'x'.b * 16)
+    assert_equal Later, RIP::Auth.class_for(:later)
+    m = RIP::Message.new(RIP::Message.new(command: :response, auth: octets, entries: []).encode)
+    assert_instance_of Later, m.auth
+  ensure
+    RIP::Auth.by_type.delete(200)
+    RIP::Auth.by_key.delete(:later)
+  end
+
   def test_refuses_what_is_not_authentication
     assert_raise(ArgumentError) { Auth.new("\x00\x02" + "\x00" * 18) }
     assert_raise(ArgumentError) { Auth.new("\xff\xff\x00\x02") }

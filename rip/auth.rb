@@ -50,21 +50,41 @@ module RIP
       when String
         raise ArgumentError, "an authentication entry is #{Codec::ENTRY} octets at least" if arg.bytesize < Codec::ENTRY
 
-        klass_of(arg.byteslice(2, 2).unpack1('n')).new(arg)
+        class_for(arg.byteslice(2, 2).unpack1('n')).new(arg)
       when Hash
         type = arg.fetch(:type) { raise ArgumentError, 'an authentication entry needs its type' }
-        klass_of(type).new(arg)
+        class_for(type).new(arg)
       else raise ArgumentError, "invalid argument, #{arg.inspect}"
       end
     end
 
-    def self.klass_of(type)
-      case type
-      when :password, PASSWORD then Password
-      when :crypto, CRYPTO then Crypto
-      when Integer then Unknown
-      else raise ArgumentError, "unknown authentication type #{type.inspect}"
+    # The authentication types, found through a registry as isis's TLVs
+    # are (routescope protocol-conventions.md, part 1): type number =>
+    # class, and the name a Hash gives => class. A type not registered
+    # is read as Unknown, kept with its octets.
+    @by_type = {}
+    @by_key = {}
+
+    class << self
+      attr_reader :by_type, :by_key
+
+      def register(type, key, klass)
+        @by_type[type] = klass
+        @by_key[key] = klass
+        klass
       end
+
+      # The class for a type number, or a registered name.
+      def class_for(type)
+        case type
+        when Integer then @by_type.fetch(type, Unknown)
+        when Symbol then @by_key.fetch(type) { raise ArgumentError, "unknown authentication type #{type.inspect}" }
+        else raise ArgumentError, "unknown authentication type #{type.inspect}"
+        end
+      end
+
+      # The name class_for had in step 1, kept.
+      alias klass_of class_for
     end
 
     # What the three kinds share.
@@ -302,5 +322,8 @@ module RIP
         @value = Codec.octets('value', h.fetch(:value, "\x00".b * 16), 16)
       end
     end
+
+    register(PASSWORD, :password, Password)
+    register(CRYPTO, :crypto, Crypto)
   end
 end

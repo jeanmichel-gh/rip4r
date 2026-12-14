@@ -124,6 +124,18 @@ frr.auth_data_length   # => 20
 frr.digest.bytesize    # => 16
 ```
 
+The type picks the class through a registry, as isis's TLVs do. A
+type nobody registered is `Unknown`, kept with its octets and written
+back as it came:
+
+```ruby
+RIP::Auth.class_for(3)          # => RIP::Auth::Crypto
+RIP::Auth.class_for(:password)  # => RIP::Auth::Password
+odd = RIP::Auth.new(type: 9, value: 'x'.b * 16)
+odd.class                       # => RIP::Auth::Unknown
+RIP::Auth.new(odd.encode) == odd   # => true
+```
+
 ## RIPng
 
 `RIP::Message::Ng` is RIPng's message (RFC 2080 2.1), on port 521. Its
