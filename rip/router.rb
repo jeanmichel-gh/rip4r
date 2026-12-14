@@ -414,7 +414,11 @@ module RIP
 
     def learn(prefix, metric, next_hop, iface, from, tag)
       r = @routes[prefix]
-      return if r&.local? # a network of our own, or one we redistribute, is never replaced
+      # A network of our own, or one we redistribute, is never replaced
+      # while it is in service. Withdrawn, or its interface down, it is in
+      # deletion at metric 16, and a lower metric from another router
+      # replaces it at once (3.9.2), as it would a learned route.
+      return if r&.local? && !r.deleting?
 
       if r.nil?
         return if metric >= INFINITY
@@ -443,6 +447,7 @@ module RIP
 
     def adopt(route, metric, next_hop, iface, from, tag)
       was = route.forwarding
+      route.kind = :rip
       route.next_hop = next_hop
       route.interface = iface.name
       route.from = from

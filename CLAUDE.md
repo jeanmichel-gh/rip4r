@@ -440,7 +440,9 @@ this. Each has a test in `test/unit/router_test.rb`.
 - Split horizon applies to routes learned on the interface, not to its
   connected network.
 - A connected or redistributed route is never replaced by a learned
-  one.
+  one while it is in service. Withdrawn, or its interface down, it is in
+  deletion at metric 16, and a lower metric from another router replaces
+  it at once (3.9.2); before #6 it waited the 120 s of collection.
 - From the router a route came from, a new next hop or tag at the same
   metric is adopted, as a new metric is.
 - A RIP-2 entry's host bits past its mask are cleared; a mask that is
@@ -466,3 +468,5 @@ this. Each has a test in `test/unit/router_test.rb`.
 - 2026-12-14: `auth_test.rb` and `entry_test.rb` failed run alone, since
   neither required `rip/message`, as the alignment session found;
   fixed, with `test/run_alone.rb` in CI.
+- 2026-12-14: step 3's functional tier found that a withdrawn local
+  route refused a learned one for 120 s; fixed apart, as #6.
