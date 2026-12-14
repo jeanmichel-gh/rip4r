@@ -22,6 +22,7 @@
 
 require 'test/unit'
 require 'rip/entry'
+require 'rip/message'
 
 class Entry_Test < Test::Unit::TestCase
   include RIP

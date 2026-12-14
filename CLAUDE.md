@@ -107,6 +107,8 @@ rip/daemon/         rip4rd and rip4r-cli
 rip/sim/            rip4r-sim
 exe/                the programs
 test/unit/          the unit tier: one test file per source file
+                    test/run_unit.rb runs them in one Ruby,
+                    test/run_alone.rb each in its own
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier: programs in one process
 test/interop/       the interop tier: against FRR's ripd and ripngd, root;
@@ -305,7 +307,12 @@ For RIP:
 ```sh
 bundle exec ruby test/run_unit.rb
 bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+bundle exec ruby test/run_alone.rb
 ```
+
+`run_alone.rb` runs each unit test file in a Ruby of its own, so a file
+that leans on another file's `require` fails; `run_unit.rb` loads them
+all in one process, where that goes unseen. CI runs all three.
 
 `test/fixtures/` holds FRR's captures. `test/fixtures/record-frr.sh`
 records them again: two FRR containers on a Docker network of their own,
@@ -456,3 +463,6 @@ this. Each has a test in `test/unit/router_test.rb`.
 - 2026-12-14: step 1's codec checked against bgp4r's and ospfv2's
   practices, the owner's reminder; a public `parse`, the `Auth`
   registry and the interop tier opened as #4.
+- 2026-12-14: `auth_test.rb` and `entry_test.rb` failed run alone, since
+  neither required `rip/message`, as the alignment session found;
+  fixed, with `test/run_alone.rb` in CI.

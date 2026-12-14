@@ -8,4 +8,9 @@ task :interop do
   ruby 'test/run_interop.rb'
 end
 
-task default: %i[test]
+desc 'Each unit test file run alone, so a missing require shows'
+task :alone do
+  ruby 'test/run_alone.rb'
+end
+
+task default: %i[test alone]
