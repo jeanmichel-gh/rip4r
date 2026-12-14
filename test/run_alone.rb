@@ -20,14 +20,15 @@
 # along with RIP4R.  If not, see <http://www.gnu.org/licenses/>.
 #++
 
-# Each unit test file run alone, in its own Ruby, so a file that leans
-# on another's require fails here. run_unit.rb loads them all in one
-# process, where a missing require goes unseen.
+# Each unit and functional test file run alone, in its own Ruby, so a
+# file that leans on another's require fails here. run_unit.rb and
+# run_functional.rb load theirs in one process, where a missing require
+# goes unseen.
 require 'rbconfig'
 
-failed = Dir['test/unit/**/*_test.rb'].sort.reject do |f|
+failed = Dir['test/{unit,functional}/**/*_test.rb'].sort.reject do |f|
   system(RbConfig.ruby, '-I.', f, out: File::NULL, err: File::NULL)
 end
 failed.each { |f| warn "fails alone: #{f}" }
-puts "#{Dir['test/unit/**/*_test.rb'].size} files run alone, #{failed.size} failed"
+puts "#{Dir['test/{unit,functional}/**/*_test.rb'].size} files run alone, #{failed.size} failed"
 exit(failed.empty?)

@@ -110,7 +110,8 @@ test/unit/          the unit tier: one test file per source file
                     test/run_unit.rb runs them in one Ruby,
                     test/run_alone.rb each in its own
 test/unit/docs/     tests that hold docs/ to the code
-test/functional/    the functional tier: programs in one process
+test/functional/    the functional tier: Routers, faults and behaviours in
+                    one process; test/run_functional.rb runs it
 test/interop/       the interop tier: against FRR's ripd and ripngd, root;
                     test/run_interop.rb runs it
 test/support/       helpers for the tests
@@ -140,7 +141,7 @@ docs/               building-objects.md, then daemon.md, sim.md,
   there was no interop tier; an entry read alone refused octets past
   its 20; type 3's worked out lengths wrapped where they should raise;
   the interop section was rewritten rather than shared. The functional
-  tier comes with step 3, when there is a program to run.
+  tier came with step 3: our Router against each fault and behaviour.
 
 - **Building and encoding are never validated, and that is a feature.**
   This library is for negative testing. It must put on the wire any
@@ -307,12 +308,15 @@ For RIP:
 ```sh
 bundle exec ruby test/run_unit.rb
 bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+bundle exec ruby test/run_functional.rb
 bundle exec ruby test/run_alone.rb
 ```
 
-`run_alone.rb` runs each unit test file in a Ruby of its own, so a file
-that leans on another file's `require` fails; `run_unit.rb` loads them
-all in one process, where that goes unseen. CI runs all three.
+`run_alone.rb` runs each unit and functional test file in a Ruby of its
+own, so a file that leans on another file's `require` fails;
+`run_unit.rb` and `run_functional.rb` load theirs in one process, where
+that goes unseen. CI runs all four; `bundle exec rake` runs the unit,
+functional and alone runs.
 
 `test/fixtures/` holds FRR's captures. `test/fixtures/record-frr.sh`
 records them again: two FRR containers on a Docker network of their own,
@@ -412,7 +416,7 @@ pull request with its tests, into `develop-rip4r`.
 | --- | --- |
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
-| 3. `Fault` and `Behaviour`, the functional tier | Not started |
+| 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | Not started |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
@@ -454,6 +458,36 @@ this. Each has a test in `test/unit/router_test.rb`.
 - The clock and the scheduler are bfd4r's, copied from isis, and so are
   their tests, from Minitest to test-unit.
 
+### Step 3, as built
+
+Each has a test in `test/unit/fault_test.rb`, `behaviour_test.rb` or
+`test/functional/`.
+
+- The catalog has one entry per `Validation` finding, 22, each making
+  that one finding and no other, read back from its octets. An entry
+  that ignores one entry, or uses the sender as next hop, carries a
+  correct route beside it, so a receiver is seen to keep that one.
+- What the receiver knows (its port, source, switches, password, Key
+  IDs) is the entry's context: `Fault.context` gives it as
+  `Validation.check`'s keywords.
+- Six entries do not reach our Router yet, each named with its reason
+  in `test/functional/faults_test.rb`: the two keyed digest ones wait
+  for step 6, the four RIPng ones for step 9.
+- A `Behaviour` wraps a correct `Router`, as ldp4r's wraps an `Lsr`,
+  and its timing counts from `start`. `Router#send_table` sends the
+  table now, for poison and storm; `Router#next_update` says when the
+  regular update is due.
+- `no_split_horizon`, measured: when our route fails and our triggered
+  poison is lost, we adopt its route back to us. Our poisoned reverse
+  then breaks the loop in 1.1 s, simple split horizon only when its
+  route times out, about 175 s later, and with ours off too the two
+  count to 16 in 17 s (3.4.2, 3.4.3). When our poison gets through,
+  nothing loops whatever our split horizon. `rip.md`'s table says our
+  poisoned reverse "alone prevents no loop"; RFC 2453 3.4.3 and the
+  measure say it breaks a loop of two at once.
+- It found a step 2 bug, fixed apart in #6: a withdrawn local route
+  refused a learned one for the 120 s of its collection.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -470,3 +504,5 @@ this. Each has a test in `test/unit/router_test.rb`.
   fixed, with `test/run_alone.rb` in CI.
 - 2026-12-14: step 3's functional tier found that a withdrawn local
   route refused a learned one for 120 s; fixed apart, as #6.
+- 2026-12-14: step 3, `Fault`, `Behaviour` and the functional tier,
+  opened as #7 into `develop-rip4r`, after #6.

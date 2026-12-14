@@ -178,7 +178,9 @@ module RIP
     # What to send: a message, from this interface to an address and port.
     Send = Struct.new(:interface, :to, :port, :message)
 
-    attr_reader :scheduler, :interfaces, :counters, :policy
+    # next_update is the clock time the regular update is due, nil
+    # before start.
+    attr_reader :scheduler, :interfaces, :counters, :policy, :next_update
 
     def initialize(scheduler:, random: Random.new, timers: {}, halfway: true, policy: :rfc)
       @scheduler = scheduler
@@ -276,6 +278,14 @@ module RIP
       end
       schedule_update
       trigger if @routes.each_value.any?(&:changed)
+    end
+
+    # The whole table on every interface now, as a regular update sends
+    # it, with the update timer and the change flags left as they are.
+    # For a neighbor that sends more than the RFC's timers would
+    # (RIP::Behaviour's poison and storm).
+    def send_table
+      broadcast(routes)
     end
 
     # What arrived on an interface. port is the UDP source port, source
