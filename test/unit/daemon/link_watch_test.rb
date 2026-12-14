@@ -52,9 +52,12 @@ class LinkWatch_Test < Test::Unit::TestCase
     assert_false W.link_changed?([8, W::RTM_NEWLINK, 0, 0, 0].pack('LSSLL'))
   end
 
-  # Joining the group needs no privilege.
+  # Joining the group needs no privilege. The start calls the block
+  # once, for what changed before it subscribed.
   def test_it_starts_and_stops_without_root
-    w = W.new {}.start
+    calls = 0
+    w = W.new { calls += 1 }.start
+    assert_equal 1, calls
     assert w.running?
     w.stop
     assert_false w.running?

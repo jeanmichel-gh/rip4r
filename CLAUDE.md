@@ -661,6 +661,11 @@ comes as a netlink link message, `RTM_NEWLINK` or `RTM_DELLINK`.
   and made again; our end set down. Without `LinkWatch`, three of its
   four tests fail (checked by mutation). `kernel_test.rb` now uses the
   same lab helper, `test/support/rip4rd_lab.rb`.
+- `LinkWatch#start` looks at every link once it has subscribed. rip4rd
+  opens its interfaces first, and a carrier lost between the open and
+  the subscribe sent no message the watch read; the retry looks only at
+  interfaces still waiting, so the routes went only on the timeout.
+  Found by review after #11; `runner_test.rb` failed first.
 
 ### The develop-rip4r branch, as it goes
 
@@ -691,3 +696,6 @@ comes as a netlink link message, `RTM_NEWLINK` or `RTM_DELLINK`.
   parts.
 - 2026-12-14: #10 merged (6472c6c), its push run green.
 - 2026-12-14: step 4d, links, opened as #11 into `develop-rip4r`.
+- 2026-12-14: #11 merged (857d07d), its push run green.
+- 2026-12-14: a review of #11 found a carrier lost at startup, before
+  `LinkWatch` subscribes, missed; fixed in its own pull request, #12.
