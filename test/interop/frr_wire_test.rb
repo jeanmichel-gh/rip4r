@@ -118,14 +118,21 @@ class FrrWire_Test < Test::Unit::TestCase
 end
 
 # RIP-1 across a classful boundary (RFC 2453 3.7): on a link in 10.0.0.0,
-# a subnet of 172.16.0.0 or 172.20.0.0 is sent as its natural network.
+# rip4rd sends its subnet 172.16.5.0/24 as the natural network
+# 172.16.0.0, and reads FRR's 172.20.0.0, which carries no mask, as /16.
+#
+# FRR's network is at its natural mask, 172.20.0.0/16. Measured with FRR
+# 10.5.1 (2026-12-14): ripd sends no summary of a subnet of another
+# network over RIP-1; its log says "RIPv1 mask check, 172.20.1.0/24
+# considered for output" and nothing more, where 3.7 asks for the network
+# as a whole.
 class FrrRip1_Test < Test::Unit::TestCase
   include Rip4rdLab::Waiting
   include FrrWire
 
   def setup
     Rip4rdLab.need(self, frr: true)
-    @lab = FrrWire.lab('rip4r-v', '172.20.1.1/24')
+    @lab = FrrWire.lab('rip4r-v', '172.20.0.1/16')
     @lab.rip4rd('us', { 'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24', 'send' => 'rip1' } },
                         'redistribute' => [{ 'prefix' => '172.16.5.0/24' }] })
     @lab.frr('frr', ['router rip', 'version 1', 'network eth1', 'network ext0', 'passive-interface ext0', FrrWire::TIMERS])
@@ -141,7 +148,6 @@ class FrrRip1_Test < Test::Unit::TestCase
     assert_nil @lab.frr_route('frr', '172.16.5.0/24')
     r = eventually(20, 'us learning 172.20.0.0/16') { us_route('172.20.0.0/16') }
     assert_equal [2, '10.0.12.2'], r.values_at('metric', 'next_hop')
-    assert_nil us_route('172.20.1.0/24')
     assert_equal [1], @lab.call('us', 'show.neighbors').map { _1['version'] }.uniq, 'FRR sends RIP-1'
   end
 end
