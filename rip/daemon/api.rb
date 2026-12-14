@@ -67,6 +67,7 @@ module RIP
         'show.interfaces' => ->(a, _p) { a.interfaces },
         'show.configuration' => ->(a, _p) { a.configuration },
         'show.counters' => ->(a, _p) { a.counters },
+        'show.kernel' => ->(a, _p) { a.kernel },
         'clear.routes' => ->(a, _p) { a.clear }
       }.freeze
       STREAM_METHODS = %w[events.subscribe events.unsubscribe].freeze
@@ -160,6 +161,10 @@ module RIP
 
       def counters
         @runner.on_loop(&:counters)
+      end
+
+      def kernel
+        @runner.on_loop(&:kernel)
       end
 
       def clear

@@ -26,6 +26,7 @@ require 'rip/daemon/config'
 require 'rip/daemon/runner'
 require 'rip/daemon/udp'
 require 'rip/daemon/api'
+require 'rip/kernel/netlink'
 
 module RIP
   module Daemon
@@ -83,7 +84,8 @@ module RIP
           return 0
         end
         udp = Udp.new(port: port, logger: logger)
-        runner = Runner.new(transport: udp, config: config, logger: logger)
+        kernel = Kernel::Netlink.new(protocol: config.kernel[:protocol], table: config.kernel[:table]) if config.kernel[:install]
+        runner = Runner.new(transport: udp, config: config, logger: logger, kernel: kernel)
         udp.on_packet = ->(octets, **k) { runner.push_packet(octets, **k) }
         api.runner = runner
         logs = log_events(runner.core.events, logger)
@@ -93,6 +95,7 @@ module RIP
                            "#{config.interfaces.size} interface(s) from the file")
         stop ? stop.pop : signals.read(1)
         logger.call(:info, 'rip4rd stopping')
+        runner.on_loop(&:stop)
         0
       rescue Config::Error, SystemCallError, ArgumentError => e
         @err.puts "rip4rd: #{e.message}"
@@ -102,6 +105,7 @@ module RIP
         api&.stop
         runner&.stop
         udp&.close
+        kernel&.close
       end
 
       private

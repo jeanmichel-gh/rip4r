@@ -38,10 +38,11 @@ module RIP
       # transport: what Core sends through. clock: a MonotonicClock unless
       # a test gives another. logger: ->(level, message), RIP::Logging's.
       def initialize(transport:, clock: Runtime::MonotonicClock.new, random: Random.new, events: nil,
-                     config: Config.new, logger: nil)
+                     config: Config.new, logger: nil, kernel: nil)
         @logger = logger
         @scheduler = Runtime::Scheduler.new(clock)
-        @core = Core.new(config: config, transport: transport, scheduler: @scheduler, random: random, events: events)
+        @core = Core.new(config: config, transport: transport, scheduler: @scheduler, random: random, events: events,
+                         kernel: kernel)
         @queue = Thread::Queue.new
         @thread = nil
       end
