@@ -113,4 +113,22 @@ class Entry_Test < Test::Unit::TestCase
     Entry::V2.new(octets)
     assert_equal copy, octets
   end
+
+  # An entry read alone keeps the octets past its 20 and writes them
+  # back, as ldp4r's objects do; a message hands each entry its 20 only.
+  def test_an_entry_read_alone_keeps_the_octets_past_its_20
+    kinds = [RIP::Entry::V1.new(address: '10.0.0.0', metric: 1), RIP::Entry::V2.new(prefix: '10.0.0.0/8', metric: 1),
+             RIP::Entry::Ng.new(prefix: '2001:db8::/32', metric: 1), RIP::Entry::NgNextHop.new(next_hop: 'fe80::1')]
+    kinds.each do |e|
+      more = e.encode + "\xab\xcd".b
+      alone = e.class.new(more)
+      assert_equal more, alone.encode, e.class.name
+      assert_equal "\xab\xcd".b, alone.to_hash[:extra]
+      assert_equal more, e.class.new(alone.to_hash).encode
+      assert_raise(ArgumentError) { e.class.new(e.encode.byteslice(0, 19)) }
+    end
+    m = RIP::Message.new(RIP::Message.new(command: :response, entries: [{ prefix: '10.0.0.0/8', metric: 1 }]).encode +
+                         "\xab\xcd".b)
+    assert_equal ['', "\xab\xcd".b], [m.entries[0].extra, m.extra]
+  end
 end

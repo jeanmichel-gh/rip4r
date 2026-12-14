@@ -109,7 +109,8 @@ exe/                the programs
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier: programs in one process
-test/interop/       the interop tier: against FRR's ripd and ripngd, root
+test/interop/       the interop tier: against FRR's ripd and ripngd, root;
+                    test/run_interop.rb runs it
 test/support/       helpers for the tests
 test/fixtures/      captures of FRR's ripd and ripngd
 docs/               building-objects.md, then daemon.md, sim.md,
@@ -117,6 +118,27 @@ docs/               building-objects.md, then daemon.md, sim.md,
 ```
 
 ## Conventions
+
+- **Every codec follows bgp4r's and ospfv2's practices, in code and in
+  tests** (the owner, 2026-12-14: "all parsing encoding (aka codec)
+  needs to follow bgp4r ospf4r etc ... practices for code, tests ( unit,
+  fonctional, interop ... )"). That is routescope's
+  `docs/design/protocol-conventions.md`: the codec built four ways,
+  each class with public `encode`, `parse`, `to_hash`, `to_s` and
+  `to_shex`, types through a registry with `Unknown` kept, the
+  `to_hash` catalog, the guide held by a test; `validation.rb` with
+  receive policies; the four test tiers, with the wire check against
+  FRR in `test/interop` while a feature is built; the file layout and
+  test style of bgp4r (`Name_Test < Test::Unit::TestCase`, one test
+  file per source file). The shared sections of this file, "Interop
+  in stages", "Rules for agents" and "Sharing ospflab", are the other
+  repositories' text, word for word, with RIP's own after it. Checked
+  against step 1 and the other repositories on 2026-12-14, all fixed in
+  #4: `parse` was private; `RIP::Auth` picked its class with a `case`;
+  there was no interop tier; an entry read alone refused octets past
+  its 20; type 3's worked out lengths wrapped where they should raise;
+  the interop section was rewritten rather than shared. The functional
+  tier comes with step 3, when there is a program to run.
 
 - **Building and encoding are never validated, and that is a feature.**
   This library is for negative testing. It must put on the wire any
@@ -133,6 +155,13 @@ docs/               building-objects.md, then daemon.md, sim.md,
   AFI or authentication type is kept with its octets. A length that
   lies is kept as it came. `encode` gives back what arrived, byte for
   byte.
+  - An object read alone, or copied, keeps every octet it is given,
+    past its own length too, as `extra`. A container hands each part
+    only the octets its length gives it: a message hands each entry
+    its 20.
+  - A length the codec works out must fit its field, or it raises.
+    An explicit length is sent as given. The catalog test compares
+    octets every way in.
 - **Every class is built four ways:** from field values, a hash, its
   wire bytes or another instance. `encode` returns wire bytes,
   `to_hash` a hash that round trips through `new`, `to_s` tcpdump's
@@ -229,27 +258,47 @@ repository:
 
 - **Wire interop while a feature is built.** One small required test
   in `test/interop`: each side originates the feature's information
-  where it supports it, and each reads the other's. For RIP: routes
-  learned and withdrawn both ways against FRR's `ripd`, RIP-2 with a
-  Next Hop, RIP-1 across a classful boundary, a Request answered
-  (`rip.md`'s step 4).
+  where it supports it, and each reads the other's. LSDB entries for
+  OSPF and IS-IS; routes and attributes for BGP; the session and its
+  negotiated detection time for BFD; frames both ways against the
+  kernel's VTEP for VXLAN. The feature's spec says which case applies:
+  a peer implements it in a release (this test); no peer does (a
+  wire-format test against the RFC's encoding instead, peer interop
+  recorded as unverified); or nothing changes on the wire (no new wire
+  test).
 - **Correctness from our own tests**: the catalog, the test tiers, our
   own router in namespaces. FRR is not the reference.
-- **The required gate.** Every interop test already in CI stays. RIP
-  claims mixed-vendor convergence, so one required test holds that
-  claim: rip4rd and FRR on one ring, one link fails, the routes move.
+- **The required gate.** Every interop test already in CI stays. A
+  feature that claims mixed-vendor forwarding or failover has one
+  required test of that claim.
 - **FRR's behaviour last.** FRR as the router under test, and the
-  fault matrix's FRR column, run as the design's step 10, after the
-  gate; it may be deferred or skipped. Our own receiver's column is
-  required. What this finds in FRR is recorded, not chased.
-- **What ran is recorded**: each CI job prints the version of native
-  FRR, and the digest of each FRR image it pulls. Images stay named by
-  tag.
+  fault matrix's peer columns, run only when the feature's spec selects
+  them, as its last step. The matrix marks each peer column run,
+  deferred or skipped; our own receiver's column is required. What
+  this finds in FRR is recorded, not chased.
+- **What ran is recorded**: each CI job prints the digest of each FRR
+  image it pulls and the version of native FRR. Images stay named by
+  tag; one is pinned by digest only if a printed digest shows its tag
+  moved.
 - **Receive policies** keep decoding, a finding's disposition and
   permission to change state apart. `:rfc` and `:lenient` change
   protocol state the same way; `:lenient` only logs and captures more.
-  `:strict` escalates a finding only where its rule allows a choice:
-  for RIP, only `too_many_entries`.
+  `:strict` escalates a finding only where its rule allows a choice
+  (RFC 7606 section 3 fixes the action for some BGP attributes).
+
+For RIP:
+
+- The wire test is routes learned and withdrawn both ways against
+  FRR's `ripd`, RIP-2 with a Next Hop, RIP-1 across a classful
+  boundary, a Request answered. The codec's half is built
+  (`test/interop/frr_codec_test.rb`, #4); the daemon's comes with
+  `rip.md`'s step 4.
+- RIP claims mixed-vendor convergence, so one required test holds that
+  claim: rip4rd and FRR on one ring, one link fails, the routes move.
+- FRR's behaviour is the design's step 10, after the gate; it may be
+  deferred or skipped.
+- `:strict` escalates only `too_many_entries`, the one rule whose
+  action RFC 2453 leaves open.
 
 ## Running tests
 
@@ -262,13 +311,27 @@ bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
 records them again: two FRR containers on a Docker network of their own,
 captured on its bridge. It needs Docker and `sudo tcpdump`.
 
-The interop tier comes with step 4. A case there omits without FRR
-unless `RIP4R_REQUIRE_FRR` is set; CI sets it.
+The interop tier runs against FRR's `ripd`, natively, in network
+namespaces, as root:
+
+```sh
+sudo env "PATH=$PATH" bundle exec rake interop
+```
+
+A case omits without root or FRR unless `RIP4R_REQUIRE_FRR` is set;
+CI's `interop (root, FRR's ripd)` job sets it. `test/support/frr_rip.rb` is the
+harness, after isis's `frr_lab.rb`, and `test/support/rip_peer.rb`
+holds our UDP port 520. Ubuntu confines `ripd` with an AppArmor
+profile that allows only FRR's default paths, and the harness uses its
+own; CI unloads the profile on its runner. On ospflab the profile is
+loaded, so the tier omits there unless the owner unloads it.
 
 ## Rules for agents
 
 - Work on a branch named `claude/<short-topic>`, **into `develop-rip4r`**
   ("Branches", above). Never push to `master` or `develop-rip4r`.
+- Update a branch by rebasing on `origin/develop-rip4r` and pushing
+  with `--force-with-lease`. Do not merge `develop-rip4r` into it.
 - Do not stack a pull request on another one's branch.
 - One topic per pull request. Small diffs.
 - Run the full unit suite before opening a pull request. All tests
@@ -390,3 +453,6 @@ this. Each has a test in `test/unit/router_test.rb`.
 - 2026-12-14: `develop` renamed `develop-rip4r`, the owner's naming;
   GitHub moved its protection with it.
 - 2026-12-14: step 2, the Router, opened as #3 into `develop-rip4r`.
+- 2026-12-14: step 1's codec checked against bgp4r's and ospfv2's
+  practices, the owner's reminder; a public `parse`, the `Auth`
+  registry and the interop tier opened as #4.

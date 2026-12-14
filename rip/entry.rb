@@ -35,12 +35,29 @@ module RIP
   class Entry
     def initialize(arg = nil, **fields)
       case arg
-      when nil then assign(fields)
-      when Hash then assign(arg)
+      when nil then assign(take_extra(fields))
+      when Hash then assign(take_extra(arg))
       when String then parse(Codec.binary(arg))
       when self.class then parse(arg.encode)
       else raise ArgumentError, "invalid argument, #{arg.inspect}"
       end
+    end
+
+    # Octets past the 20, kept when an entry is read alone or built with
+    # extra:, and written back (as ldp4r: an object read alone keeps
+    # every octet it is given). A message hands each entry its 20 only.
+    def extra
+      @extra || String.new
+    end
+
+    def encode
+      own_encode << extra
+    end
+
+    def to_hash
+      h = own_hash
+      h[:extra] = extra unless extra.empty?
+      h
     end
 
     def to_shex
@@ -58,10 +75,17 @@ module RIP
 
     private
 
+    # Fewer than 20 octets cannot be an entry; more are kept as extra.
     def whole(octets)
-      return octets if octets.bytesize == Codec::ENTRY
+      raise ArgumentError, "an entry is #{Codec::ENTRY} octets, got #{octets.bytesize}" if octets.bytesize < Codec::ENTRY
 
-      raise ArgumentError, "an entry is #{Codec::ENTRY} octets, got #{octets.bytesize}"
+      @extra = octets.byteslice(Codec::ENTRY..) if octets.bytesize > Codec::ENTRY
+      octets
+    end
+
+    def take_extra(h)
+      @extra = Codec.binary(h[:extra]) if h.key?(:extra)
+      h.except(:extra)
     end
 
     def known!(h, keys)
@@ -78,12 +102,12 @@ module RIP
     class V1 < Entry
       attr_reader :afi, :address, :metric, :must_be_zero
 
-      def encode
+      private def own_encode
         z1, z2, z3 = @must_be_zero
         [@afi, z1].pack('nn').b << Codec.ipv4_octets(@address) << [z2, z3, @metric].pack('NNN')
       end
 
-      def to_hash
+      private def own_hash
         h = { address: @address, metric: @metric }
         h[:afi] = @afi unless @afi == AFI_INET
         h[:must_be_zero] = @must_be_zero if @must_be_zero.any?(&:positive?)
@@ -95,15 +119,18 @@ module RIP
         "#{"AFI #{@afi}, " unless @afi == AFI_INET}#{@address}, metric: #{@metric}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         @afi, z1 = octets.unpack('nn')
         @address = Codec.address_text(octets.byteslice(4, 4))
         z2, z3, @metric = octets.byteslice(8, 12).unpack('NNN')
         @must_be_zero = [z1, z2, z3]
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[afi address metric must_be_zero])
@@ -139,12 +166,12 @@ module RIP
         "#{@address}/#{length || @mask}"
       end
 
-      def encode
+      private def own_encode
         [@afi, @tag].pack('nn').b << Codec.ipv4_octets(@address) << Codec.ipv4_octets(@mask) <<
           Codec.ipv4_octets(@next_hop) << [@metric].pack('N')
       end
 
-      def to_hash
+      private def own_hash
         h = length ? { prefix: prefix } : { address: @address, mask: @mask }
         h[:metric] = @metric
         h[:afi] = @afi unless @afi == AFI_INET
@@ -160,8 +187,8 @@ module RIP
                metric: @metric, nh: @next_hop == '0.0.0.0' ? 'self' : @next_hop)
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         @afi, @tag = octets.unpack('nn')
@@ -169,7 +196,10 @@ module RIP
         @mask = Codec.address_text(octets.byteslice(8, 4))
         @next_hop = Codec.address_text(octets.byteslice(12, 4))
         @metric = octets.byteslice(16, 4).unpack1('N')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[afi tag prefix address mask next_hop metric])
@@ -203,11 +233,11 @@ module RIP
         "#{@address}/#{@length}"
       end
 
-      def encode
+      private def own_encode
         Codec.ipv6_octets(@address) << [@tag, @length, @metric].pack('nCC')
       end
 
-      def to_hash
+      private def own_hash
         h = { prefix: prefix, metric: @metric }
         h[:tag] = @tag unless @tag.zero?
         h
@@ -219,13 +249,16 @@ module RIP
         "#{prefix} (#{@metric})#{format(' tag 0x%04x', @tag) unless @tag.zero?}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         @address = Codec.address_text(octets.byteslice(0, 16))
         @tag, @length, @metric = octets.byteslice(16, 4).unpack('nCC')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[prefix tag metric])
@@ -252,11 +285,11 @@ module RIP
         METRIC
       end
 
-      def encode
+      private def own_encode
         Codec.ipv6_octets(@next_hop) << [@must_be_zero[0], @must_be_zero[1], METRIC].pack('nCC')
       end
 
-      def to_hash
+      private def own_hash
         h = { next_hop: @next_hop }
         h[:must_be_zero] = @must_be_zero if @must_be_zero.any?(&:positive?)
         h
@@ -266,15 +299,18 @@ module RIP
         "next hop #{@next_hop}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         raise ArgumentError, 'a next hop entry has the metric 0xFF' unless octets.getbyte(19) == METRIC
 
         @next_hop = Codec.address_text(octets.byteslice(0, 16))
         @must_be_zero = octets.byteslice(16, 3).unpack('nC')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[next_hop must_be_zero])

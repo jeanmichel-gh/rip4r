@@ -50,33 +50,71 @@ module RIP
       when String
         raise ArgumentError, "an authentication entry is #{Codec::ENTRY} octets at least" if arg.bytesize < Codec::ENTRY
 
-        klass_of(arg.byteslice(2, 2).unpack1('n')).new(arg)
+        class_for(arg.byteslice(2, 2).unpack1('n')).new(arg)
       when Hash
         type = arg.fetch(:type) { raise ArgumentError, 'an authentication entry needs its type' }
-        klass_of(type).new(arg)
+        class_for(type).new(arg)
       else raise ArgumentError, "invalid argument, #{arg.inspect}"
       end
     end
 
-    def self.klass_of(type)
-      case type
-      when :password, PASSWORD then Password
-      when :crypto, CRYPTO then Crypto
-      when Integer then Unknown
-      else raise ArgumentError, "unknown authentication type #{type.inspect}"
+    # The authentication types, found through a registry as isis's TLVs
+    # are (routescope protocol-conventions.md, part 1): type number =>
+    # class, and the name a Hash gives => class. A type not registered
+    # is read as Unknown, kept with its octets.
+    @by_type = {}
+    @by_key = {}
+
+    class << self
+      attr_reader :by_type, :by_key
+
+      def register(type, key, klass)
+        @by_type[type] = klass
+        @by_key[key] = klass
+        klass
       end
+
+      # The class for a type number, or a registered name.
+      def class_for(type)
+        case type
+        when Integer then @by_type.fetch(type, Unknown)
+        when Symbol then @by_key.fetch(type) { raise ArgumentError, "unknown authentication type #{type.inspect}" }
+        else raise ArgumentError, "unknown authentication type #{type.inspect}"
+        end
+      end
+
+      # The name class_for had in step 1, kept.
+      alias klass_of class_for
     end
 
     # What the three kinds share.
     class Base
       def initialize(arg = nil, **fields)
         case arg
-        when nil then assign(fields)
-        when Hash then assign(arg)
+        when nil then assign(take_extra(fields))
+        when Hash then assign(take_extra(arg))
         when String then parse(Codec.binary(arg))
         when self.class then parse(arg.encode)
         else raise ArgumentError, "invalid argument, #{arg.inspect}"
         end
+      end
+
+      # Octets past the 20, kept when the entry is read alone or built
+      # with extra:, and written back (as ldp4r: an object read alone
+      # keeps every octet it is given). Crypto keeps every octet after
+      # its 20 as its trailer instead.
+      def extra
+        @extra || String.new
+      end
+
+      def encode
+        own_encode << extra
+      end
+
+      def to_hash
+        h = own_hash
+        h[:extra] = extra unless extra.empty?
+        h
       end
 
       # The 20 octets of the entry. packet_length matters to Crypto alone.
@@ -84,9 +122,10 @@ module RIP
         encode.byteslice(0, Codec::ENTRY)
       end
 
-      # The octets after the entries: Crypto's trailer, else none.
+      # The octets after the entries: Crypto's trailer, else the extra
+      # octets, so a message writes them back too.
       def trailer
-        String.new
+        extra
       end
 
       def to_shex
@@ -109,6 +148,15 @@ module RIP
         raise ArgumentError, "unknown #{self.class.name} field #{unknown.join(', ')}" unless unknown.empty?
       end
 
+      def take_extra(h)
+        @extra = Codec.binary(h[:extra]) if h.key?(:extra)
+        h.except(:extra)
+      end
+
+      def keep_extra(octets)
+        @extra = octets.byteslice(Codec::ENTRY..) if octets.bytesize > Codec::ENTRY
+      end
+
       def head(octets, type)
         raise ArgumentError, "an authentication entry is #{Codec::ENTRY} octets, got #{octets.bytesize}" \
           if octets.bytesize < Codec::ENTRY
@@ -127,11 +175,11 @@ module RIP
         :password
       end
 
-      def encode
+      private def own_encode
         [AFI, PASSWORD].pack('nn').b << @password.ljust(16, "\x00".b)
       end
 
-      def to_hash
+      private def own_hash
         { type: :password, password: @password }
       end
 
@@ -140,14 +188,17 @@ module RIP
         "Simple Text Authentication data: #{@password}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, PASSWORD)
-        raise ArgumentError, "a password entry is #{Codec::ENTRY} octets" unless octets.bytesize == Codec::ENTRY
+        keep_extra(octets)
 
         @password = octets.byteslice(4, 16).sub(/\x00+\z/n, '')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[type password])
@@ -195,9 +246,13 @@ module RIP
         @trailer.start_with?(TRAILER) ? @trailer.byteslice(4..) : String.new
       end
 
+      # The entry's 20 octets. A length the codec works out must fit its
+      # field, or it raises; one given on purpose is sent as it is
+      # (RFC 4822 2.1: Packet Length is 16 bits, Auth Data Length 8).
       def entry(packet_length = nil)
-        [AFI, CRYPTO, @packet_length || packet_length || ALONE, @key_id, auth_data_length, @sequence,
-         @reserved[0], @reserved[1]].pack('nnnCCNNN').b
+        pl = @packet_length || Codec.int('worked out packet length', packet_length || ALONE, Codec::U16)
+        adl = @auth_data_length || Codec.int('worked out auth data length', digest.bytesize, Codec::U8)
+        [AFI, CRYPTO, pl, @key_id, adl, @sequence, @reserved[0], @reserved[1]].pack('nnnCCNNN').b
       end
 
       def encode
@@ -207,6 +262,10 @@ module RIP
       # The same entry inside a message whose entries end at
       # packet_length: the Packet Length is left out when it is that one,
       # and kept otherwise, 24 included.
+      def extra
+        String.new
+      end
+
       def computed(packet_length)
         read = @packet_length || ALONE
         h = to_hash.except(:packet_length)
@@ -234,8 +293,8 @@ module RIP
           "SeqNo #{@sequence}, MBZ #{@reserved[0]}, MBZ #{@reserved[1]}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, CRYPTO)
         pl, @key_id, adl, @sequence, r1, r2 = octets.byteslice(4, 16).unpack('nCCNNN')
@@ -243,6 +302,13 @@ module RIP
         @trailer = octets.byteslice(Codec::ENTRY..)
         @packet_length = pl == ALONE ? nil : pl
         @auth_data_length = adl == digest.bytesize ? nil : adl
+        self
+      end
+
+      private
+
+      def take_extra(h)
+        h
       end
 
       def assign(h)
@@ -265,11 +331,11 @@ module RIP
     class Unknown < Base
       attr_reader :type, :value
 
-      def encode
+      private def own_encode
         [AFI, @type].pack('nn').b << @value
       end
 
-      def to_hash
+      private def own_hash
         { type: @type, value: @value }
       end
 
@@ -277,15 +343,18 @@ module RIP
         "Authentication type #{@type}, #{Codec.hex(@value)}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, nil)
-        raise ArgumentError, "an authentication entry is #{Codec::ENTRY} octets" unless octets.bytesize == Codec::ENTRY
+        keep_extra(octets)
 
         @type = octets.byteslice(2, 2).unpack1('n')
         @value = octets.byteslice(4, 16)
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[type value])
@@ -293,5 +362,8 @@ module RIP
         @value = Codec.octets('value', h.fetch(:value, "\x00".b * 16), 16)
       end
     end
+
+    register(PASSWORD, :password, Password)
+    register(CRYPTO, :crypto, Crypto)
   end
 end

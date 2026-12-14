@@ -85,6 +85,16 @@ u = RIP::Message.new(command: 9, entries: [], extra: "\x01\x02".b)
 RIP::Message.new(u.encode).to_hash   # => { command: 9, version: 2, entries: [], extra: "\x01\x02".b }
 ```
 
+An entry or an authentication entry read alone keeps the octets past
+its 20 as `extra` too, and writes them back. A message hands each entry
+its 20 octets only:
+
+```ruby
+e = RIP::Entry::V2.new(RIP::Entry::V2.new(prefix: '10.0.0.0/8', metric: 1).encode + "\xab\xcd".b)
+e.to_hash        # => { prefix: '10.0.0.0/8', metric: 1, extra: "\xab\xcd".b }
+e.encode.bytesize   # => 22
+```
+
 ## Authentication
 
 In version 2 and later, a first entry with the AFI 0xFFFF is the
@@ -122,6 +132,18 @@ Authentication Data Length:
 frr = RIP::Auth.new(type: :crypto, key_id: 1, digest: "\x11".b * 16, auth_data_length: 20)
 frr.auth_data_length   # => 20
 frr.digest.bytesize    # => 16
+```
+
+The type picks the class through a registry, as isis's TLVs do. A
+type nobody registered is `Unknown`, kept with its octets and written
+back as it came:
+
+```ruby
+RIP::Auth.class_for(3)          # => RIP::Auth::Crypto
+RIP::Auth.class_for(:password)  # => RIP::Auth::Password
+odd = RIP::Auth.new(type: 9, value: 'x'.b * 16)
+odd.class                       # => RIP::Auth::Unknown
+RIP::Auth.new(odd.encode) == odd   # => true
 ```
 
 ## RIPng

@@ -32,9 +32,11 @@ module ToHashCatalog
     [RIP::Entry::V1, { address: '0.0.0.0', metric: 16, afi: 0, must_be_zero: [1, 2, 3] }],
     [RIP::Entry::V2, { prefix: '10.1.0.0/16', metric: 2, tag: 7, next_hop: '10.0.0.3' }],
     [RIP::Entry::V2, { address: '10.1.0.0', mask: '255.0.255.0', metric: 0, afi: 0xffff }],
+    [RIP::Entry::V2, { prefix: '10.1.0.0/16', metric: 2, extra: "\xab\xcd".b }],
     [RIP::Entry::Ng, { prefix: '2001:db8::/48', metric: 1, tag: 9 }],
     [RIP::Entry::NgNextHop, { next_hop: 'fe80::1', must_be_zero: [1, 2] }],
     [RIP::Auth::Password, { type: :password, password: 'secret' }],
+    [RIP::Auth::Password, { type: :password, password: 'pw', extra: "\\xab".b }],
     [RIP::Auth::Crypto, { type: :crypto, key_id: 1, sequence: 7, digest: "\xab".b * 16 }],
     [RIP::Auth::Crypto, { type: :crypto, key_id: 1, sequence: 0, trailer: "\x01".b, packet_length: 3,
                           auth_data_length: 20, reserved: [0, 1] }],
@@ -54,9 +56,11 @@ module ToHashCatalog
   end
 
   # Every class that encodes a part of a message.
+  # The library's codec classes: those named under RIP::, so a class a
+  # test makes is not counted.
   def self.codec_classes
     ObjectSpace.each_object(Class).select do |c|
-      c <= RIP::Message || (c < RIP::Entry) || (c < RIP::Auth::Base)
+      c.name&.start_with?('RIP::') && (c <= RIP::Message || (c < RIP::Entry) || (c < RIP::Auth::Base))
     end
   end
 end

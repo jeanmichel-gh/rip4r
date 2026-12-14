@@ -78,6 +78,64 @@ class Auth_Test < Test::Unit::TestCase
     assert_instance_of Auth::Unknown, a
   end
 
+  # Types are found through a registry (protocol-conventions.md, part
+  # 1): the two RFC 2453 and RFC 4822 define, and Unknown for the rest.
+  def test_the_types_come_from_a_registry
+    assert_equal({ 2 => RIP::Auth::Password, 3 => RIP::Auth::Crypto }, RIP::Auth.by_type)
+    assert_equal({ password: RIP::Auth::Password, crypto: RIP::Auth::Crypto }, RIP::Auth.by_key)
+    assert_equal RIP::Auth::Unknown, RIP::Auth.class_for(9)
+    assert_raise(ArgumentError) { RIP::Auth.class_for(:sha512) }
+  end
+
+  # A type registered later is read as its own class, from octets, a
+  # Hash and inside a message.
+  class Later < RIP::Auth::Unknown
+  end
+
+  def test_a_registered_type_is_read_as_its_class
+    RIP::Auth.register(200, :later, Later)
+    octets = RIP::Auth.new(type: 200, value: 'x'.b * 16).encode
+    assert_instance_of Later, RIP::Auth.new(octets)
+    assert_instance_of Later, RIP::Auth.new(type: 200, value: 'x'.b * 16)
+    assert_equal Later, RIP::Auth.class_for(:later)
+    m = RIP::Message.new(RIP::Message.new(command: :response, auth: octets, entries: []).encode)
+    assert_instance_of Later, m.auth
+  ensure
+    RIP::Auth.by_type.delete(200)
+    RIP::Auth.by_key.delete(:later)
+  end
+
+  # A length the codec works out must fit its field, or it raises; one
+  # given is sent as given (as ldp4r). Before, both wrapped: a digest of
+  # 300 octets went out with Auth Data Length 44.
+  def test_a_worked_out_length_that_does_not_fit_raises
+    long = RIP::Auth.new(type: :crypto, key_id: 1, digest: "\x11".b * 300)
+    e = assert_raise(ArgumentError) { long.encode }
+    assert_match(/auth data length 300 does not fit/, e.message)
+    given = RIP::Auth.new(type: :crypto, key_id: 1, digest: "\x11".b * 300, auth_data_length: 20)
+    assert_equal 20, RIP::Auth.new(given.encode).auth_data_length
+    big = RIP::Message.new(command: :response, auth: { type: :crypto, key_id: 1, digest: "\x11".b * 16 },
+                           entries: [{ prefix: '10.0.0.0/8', metric: 1 }] * 3300)
+    assert_match(/packet length 66024 does not fit/, assert_raise(ArgumentError) { big.encode }.message)
+    sent = RIP::Message.new(command: :response, auth: { type: :crypto, key_id: 1, packet_length: 9 }, entries: [])
+    assert_equal 9, sent.encode.byteslice(8, 2).unpack1('n')
+  end
+
+  # Read alone, a password or unknown entry keeps the octets past its
+  # 20 and writes them back; in a message they follow the entries, where
+  # type 3's trailer goes.
+  def test_an_auth_entry_read_alone_keeps_the_octets_past_its_20
+    [RIP::Auth.new(type: :password, password: 'pw'), RIP::Auth.new(type: 9)].each do |a|
+      more = a.encode + "\xab".b
+      alone = RIP::Auth.new(more)
+      assert_equal [more, "\xab".b], [alone.encode, alone.to_hash[:extra]], a.class.name
+    end
+    m = RIP::Message.new(command: :response, auth: { type: :password, password: 'pw', extra: "\xab".b },
+                         entries: [{ prefix: '10.0.0.0/8', metric: 1 }])
+    assert_equal "\xab".b, m.encode.byteslice(-1, 1)
+    assert_raise(ArgumentError) { RIP::Auth.new(type: :crypto, extra: "\xab".b) }
+  end
+
   def test_refuses_what_is_not_authentication
     assert_raise(ArgumentError) { Auth.new("\x00\x02" + "\x00" * 18) }
     assert_raise(ArgumentError) { Auth.new("\xff\xff\x00\x02") }

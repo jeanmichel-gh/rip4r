@@ -127,12 +127,8 @@ module RIP
       [self.class, encode].hash
     end
 
-    private
-
-    def entry_class
-      @version >= 2 ? Entry::V2 : Entry::V1
-    end
-
+    # Read the fields from wire octets, as the constructor does with a
+    # String, and answer self (routescope protocol-conventions.md, part 1).
     def parse(octets)
       raise ArgumentError, "a RIP message is at least #{Codec::HEADER} octets, got #{octets.bytesize}" \
         if octets.bytesize < Codec::HEADER
@@ -144,6 +140,13 @@ module RIP
         body = parse_auth(body)
       end
       read_entries(body)
+      self
+    end
+
+    private
+
+    def entry_class
+      @version >= 2 ? Entry::V2 : Entry::V1
     end
 
     # The authentication entry is the first, in version 2 and later only
