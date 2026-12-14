@@ -62,6 +62,8 @@ module RIP
       # Seconds between tries to open an interface that is not there yet:
       # containerlab adds a container's links after it starts.
       RETRY = 1.0
+      # What the transport says of a link, as a reason to wait.
+      LINK_PROBLEMS = { gone: 'not there', no_carrier: 'no carrier', admin_down: 'administratively down' }.freeze
 
       attr_reader :config, :router, :events, :scheduler
 
@@ -123,6 +125,17 @@ module RIP
       # rip4rd stops: its routes leave the kernel.
       def stop
         @writer&.stop
+      end
+
+      # The kernel said a link changed (LinkWatch): each interface is
+      # looked at again, at once.
+      def links_changed
+        @writer&.links_changed
+        @router.interfaces.keys.each do |name|
+          why = link_problem(name)
+          take_down(name, why) if why
+        end
+        @waiting.dup.each { |name, (o, _)| bring_up(name, o) }
       end
 
       # clear.routes
@@ -187,26 +200,57 @@ module RIP
 
       private
 
-      # The interface on the Router once its transport opens it; a
-      # transport with no open, as Loopback, has every interface at once.
+      # The interface on the Router once its link runs and its transport
+      # opens it; a transport with neither link nor open, as Loopback, has
+      # every interface at once.
       def bring_up(name, options)
+        if (why = link_problem(name))
+          return wait(name, options, why)
+        end
+
         @transport.open(name, address: options[:address]) if @transport.respond_to?(:open)
         @router.add_interface(name, **options)
         @events.publish(:config, "#{name} opened", data: { interface: name }) if @waiting.delete(name)
       rescue SystemCallError, IOError => e
-        unless @waiting.key?(name)
-          @events.publish(:config, "#{name} cannot be opened: #{e.message}; tried again every #{RETRY} s",
-                          level: :warn, data: { interface: name, error: e.message })
+        wait(name, options, e.message)
+      end
+
+      # Said once for each reason it waits for.
+      def wait(name, options, why)
+        unless @waiting.dig(name, 1) == why
+          @events.publish(:config, "#{name} cannot be opened: #{why}; tried again every #{RETRY} s",
+                          level: :warn, data: { interface: name, error: why })
         end
-        @waiting[name] = [options, e.message]
+        @waiting[name] = [options, why]
+        try_again
+      end
+
+      # An interface in service whose link stops running goes down at
+      # once: its network and the routes learned on it start their
+      # deletion, and the other interfaces are told (3.8). Its socket is
+      # closed, since a link made again has another index.
+      def take_down(name, why)
+        @router.interface_down(name)
+        @transport.release(name) if @transport.respond_to?(:release)
+        @events.publish(:config, "#{name} down: #{why}", level: :warn, data: { interface: name, error: why })
+        @waiting[name] = [@config.interfaces.fetch(name), why]
+        try_again
+      end
+
+      # Why the link cannot carry RIP now, or nil when it runs (measured:
+      # a peer gone takes IFF_RUNNING and leaves IFF_UP).
+      def link_problem(name)
+        return nil unless @transport.respond_to?(:link)
+
+        LINK_PROBLEMS[@transport.link(name)]
       end
 
       def try_again
-        return if @waiting.empty?
+        return if @waiting.empty? || @retry
 
-        @scheduler.after(RETRY) do
+        @retry = @scheduler.after(RETRY) do
+          @retry = nil
           @waiting.dup.each { |name, (o, _)| bring_up(name, o) }
-          try_again
         end
       end
 

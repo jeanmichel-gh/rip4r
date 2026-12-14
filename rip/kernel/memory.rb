@@ -30,13 +30,18 @@ module RIP
     # is there, a delete that matches the protocol. Other protocols'
     # routes are put in with foreign.
     class Memory
-      attr_reader :protocol, :requests
+      attr_reader :protocol, :requests, :links_told
 
       def initialize(protocol: 189)
         @protocol = protocol
         @table = {} # [prefix, metric] => Route, with its protocol
         @requests = []
         @refuse = {}
+        @links_told = 0
+      end
+
+      def links_changed
+        @links_told += 1
       end
 
       # Another protocol's route, as `ip route add ... proto PROTOCOL`.

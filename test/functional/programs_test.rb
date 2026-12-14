@@ -128,8 +128,8 @@ class Programs_Test < Test::Unit::TestCase
                                           'rip4r-none0' => { 'address' => '10.0.99.1/24' } }))
     i = client.call('show.interfaces')
     assert_equal [%w[lo up], %w[rip4r-none0 waiting]], i.map { _1.values_at('name', 'state') }
-    assert_match(/No such device/, i.last['error'])
-    assert_match(/rip4r-none0 cannot be opened: No such device/, File.read(@log))
+    assert_equal 'not there', i.last['error']
+    assert_match(/rip4r-none0 cannot be opened: not there/, File.read(@log))
   end
 
   def test_a_second_rip4rd_on_the_socket_exits_at_once

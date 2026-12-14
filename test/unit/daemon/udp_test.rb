@@ -82,6 +82,22 @@ class Udp_Test < Test::Unit::TestCase
     assert_match(/send to 127.0.0.2 on lo: Message too long/, @logged[1].last)
   end
 
+  def test_the_links_state
+    assert_equal :running, @udp.link('lo')
+    assert_equal :gone, @udp.link('rip4r-none0')
+  end
+
+  # Released, the socket closes; opened again, it is bound anew.
+  def test_release_then_open_again
+    @udp.release('lo')
+    assert_false @udp.open?('lo')
+    @peer.send('lost', 0, Addrinfo.udp('127.0.0.1', @port))
+    assert_nil @got.pop(timeout: 0.2)
+    @udp.open('lo', address: '127.0.0.1/8')
+    @peer.send('back', 0, Addrinfo.udp('127.0.0.1', @port))
+    assert_equal 'back', @got.pop(timeout: 5).first
+  end
+
   def test_after_close_nothing_opens
     @udp.close
     assert_raise(IOError) { @udp.open('lo', address: '127.0.0.1/8') }

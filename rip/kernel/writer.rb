@@ -102,6 +102,14 @@ module RIP
           holding: !@leftovers.empty? }
       end
 
+      # Links changed: the backend reads the interfaces again, since a
+      # link made again has another index, and what was refused is tried
+      # at once.
+      def links_changed
+        @backend.links_changed if @backend.respond_to?(:links_changed)
+        @failed.keys.each { sync(_1) }
+      end
+
       # rip4rd stops: every route of ours leaves the kernel.
       def stop
         @installed.values.each { |r| write(:delete, r) }

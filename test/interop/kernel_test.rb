@@ -21,12 +21,8 @@
 #++
 
 require 'test/unit'
-require 'json'
-require 'rbconfig'
-require 'tmpdir'
-require 'fileutils'
-require 'rip4r'
-require 'rip/daemon/client'
+require_relative '../../rip4r'
+require_relative '../support/rip4rd_lab'
 
 # rip4rd's routes in a real kernel, as root, in two namespaces:
 #
@@ -44,11 +40,9 @@ require 'rip/daemon/client'
 # Root's tier: it omits without root, unless RIP4R_REQUIRE_FRR is set,
 # as in CI, and then it fails.
 class Kernel_Interop_Test < Test::Unit::TestCase
+  include Rip4rdLab::Waiting
   self.test_order = :defined
 
-  ROOT = File.expand_path('../..', __dir__)
-  NS = { 'x' => 'rip4r-k-x', 'y' => 'rip4r-k-y' }.freeze
-  TIMERS = { 'update' => 5, 'timeout' => 15, 'garbage' => 10 }.freeze
   FILES = {
     'x' => { 'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' } },
              'redistribute' => %w[10.9.0.0/16 10.8.0.0/16 10.7.0.0/16].map { { 'prefix' => _1 } } },
@@ -63,74 +57,14 @@ class Kernel_Interop_Test < Test::Unit::TestCase
     end
   end
 
-  class Lab
-    def initialize
-      @dir = Dir.mktmpdir('rip4r-kernel')
-      @pids = {}
-    end
-
-    def start
-      cleanup
-      NS.each_value { sh "ip netns add #{_1}" }
-      sh "ip link add eth1 netns #{NS['x']} type veth peer name eth1 netns #{NS['y']}"
-      sh "ip -n #{NS['x']} addr add 10.0.12.1/24 dev eth1"
-      sh "ip -n #{NS['y']} addr add 10.0.12.2/24 dev eth1"
-      NS.each_value { |ns| %w[lo eth1].each { sh "ip -n #{ns} link set #{_1} up" } }
-      sh "ip -n #{NS['y']} route add 10.8.0.0/16 via 10.0.12.1 proto static metric 120"
-      sh "ip -n #{NS['y']} route add 10.7.0.0/16 via 10.0.12.1 proto ospf metric 110"
-      sh "ip -n #{NS['y']} route add 10.6.0.0/16 via 10.0.12.1 proto rip metric 120"
-      rip4rd('x')
-      rip4rd('y')
-      self
-    end
-
-    def rip4rd(name)
-      file = File.join(@dir, "#{name}.yml")
-      File.write(file, JSON.generate(FILES[name].merge('socket' => socket(name), 'timers' => TIMERS)))
-      @pids[name] = Process.spawn('ip', 'netns', 'exec', NS[name], RbConfig.ruby, "#{ROOT}/exe/rip4rd", '-f', file,
-                                  '--log', log_path(name), out: File::NULL, err: File::NULL)
-    end
-
-    def stop_rip4rd(name)
-      pid = @pids.delete(name) or return
-      Process.kill('TERM', pid)
-      Process.wait(pid)
-    rescue Errno::ESRCH, Errno::ECHILD
-      nil
-    end
-
-    # y's kernel table: [prefix, protocol, metric, gateway], as ip -j says.
-    def routes(name = 'y')
-      out = IO.popen(['ip', '-n', NS[name], '-j', 'route', 'show'], &:read)
-      JSON.parse(out).reject { _1['protocol'] == 'kernel' }
-          .map { [_1['dst'], _1['protocol'], _1['metric'] || 0, _1['gateway']] }.sort
-    end
-
-    def socket(name) = File.join(@dir, "#{name}.sock")
-    def log_path(name) = File.join(@dir, "#{name}.log")
-    def log(name) = File.exist?(log_path(name)) ? File.read(log_path(name)) : ''
-
-    def call(name, method, params = {})
-      client = RIP::Daemon::Client.new(socket(name))
-      client.call(method, params)
-    rescue RIP::Daemon::Client::Error
-      nil
-    ensure
-      client&.close
-    end
-
-    def stop
-      @pids.keys.each { stop_rip4rd(_1) }
-      cleanup
-      FileUtils.rm_rf(@dir)
-    end
-
-    def cleanup
-      NS.each_value { system("ip netns del #{_1} 2> /dev/null") }
-    end
-
-    def sh(cmd)
-      system(cmd, exception: true)
+  def self.make_lab
+    Rip4rdLab.new('rip4r-k').namespaces('x', 'y').tap do |lab|
+      lab.link('x', 'eth1', '10.0.12.1/24', 'y', 'eth1', '10.0.12.2/24')
+      lab.ip('y', 'route add 10.8.0.0/16 via 10.0.12.1 proto static metric 120')
+      lab.ip('y', 'route add 10.7.0.0/16 via 10.0.12.1 proto ospf metric 110')
+      lab.ip('y', 'route add 10.6.0.0/16 via 10.0.12.1 proto rip metric 120')
+      lab.rip4rd('x', FILES['x'])
+      lab.rip4rd('y', FILES['y'])
     end
   end
 
@@ -138,27 +72,13 @@ class Kernel_Interop_Test < Test::Unit::TestCase
   OSPF = ['10.7.0.0/16', 'ospf', 110, '10.0.12.1'].freeze
 
   def setup
-    why = ('needs root for network namespaces and the kernel' unless Process.uid.zero?) ||
-          ('needs iproute2' unless system('which ip > /dev/null'))
-    if why
-      ENV['RIP4R_REQUIRE_FRR'] ? flunk("RIP4R_REQUIRE_FRR is set: #{why}") : omit(why)
-    end
-    self.class.lab ||= Lab.new.start
+    Rip4rdLab.need(self)
+    self.class.lab ||= self.class.make_lab
     @lab = self.class.lab
   end
 
-  def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-
-  def eventually(seconds, what)
-    deadline = now + seconds
-    until (v = yield)
-      flunk("#{what}, not within #{seconds} s\n#{@lab.routes.inspect}\nx: #{@lab.log('x')}\ny: #{@lab.log('y')}") if now > deadline
-      sleep 0.2
-    end
-    v
-  end
-
-  def rip_routes = @lab.routes.select { _1[1] == 'rip' }
+  def routes = @lab.routes('y')
+  def rip_routes = @lab.rip_routes('y')
 
   # Ours in at 120 beside OSPF's; the static at our metric left alone,
   # and show.routes says why ours is not there.
@@ -166,11 +86,11 @@ class Kernel_Interop_Test < Test::Unit::TestCase
     eventually(20, 'y installing 10.9.0.0/16 and 10.7.0.0/16') do
       rip_routes.map(&:first).include?('10.9.0.0/16') && rip_routes.map(&:first).include?('10.7.0.0/16')
     end
-    assert_include @lab.routes, ['10.9.0.0/16', 'rip', 120, '10.0.12.1']
-    assert_include @lab.routes, ['10.7.0.0/16', 'rip', 120, '10.0.12.1']
-    assert_include @lab.routes, OSPF
-    assert_include @lab.routes, STATIC
-    assert_equal [STATIC], @lab.routes.select { _1[0] == '10.8.0.0/16' }
+    assert_include routes, ['10.9.0.0/16', 'rip', 120, '10.0.12.1']
+    assert_include routes, ['10.7.0.0/16', 'rip', 120, '10.0.12.1']
+    assert_include routes, OSPF
+    assert_include routes, STATIC
+    assert_equal [STATIC], routes.select { _1[0] == '10.8.0.0/16' }
     r = @lab.call('y', 'show.routes', 'prefix' => '10.8.0.0/16').first
     assert_equal [2, 'another route to 10.8.0.0/16 with metric 120 is in the kernel'], r.values_at('metric', 'kernel')
     assert_match(/kernel refused to add 10.8.0.0\/16/, @lab.log('y'))
@@ -189,8 +109,8 @@ class Kernel_Interop_Test < Test::Unit::TestCase
     eventually(20, 'y installing 10.9.0.0/16') { rip_routes.any? }
     @lab.stop_rip4rd('y')
     assert_equal [], rip_routes
-    assert_equal [OSPF, STATIC].sort, @lab.routes
-    @lab.rip4rd('y')
+    assert_equal [OSPF, STATIC].sort, routes
+    @lab.rip4rd('y', FILES['y'])
     eventually(20, 'y installing 10.9.0.0/16 again') { rip_routes.size == 2 }
   end
 
@@ -199,6 +119,6 @@ class Kernel_Interop_Test < Test::Unit::TestCase
     eventually(20, 'y installing 10.9.0.0/16') { rip_routes.size == 2 }
     @lab.stop_rip4rd('x')
     eventually(25, 'y deleting its routes when they time out') { rip_routes.empty? }
-    assert_equal [OSPF, STATIC].sort, @lab.routes
+    assert_equal [OSPF, STATIC].sort, routes
   end
 end

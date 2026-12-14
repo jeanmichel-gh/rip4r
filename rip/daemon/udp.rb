@@ -104,6 +104,28 @@ module RIP
         @lock.synchronize { @socks.key?(interface) }
       end
 
+      # The interface's socket closes, its link down or gone. Opened
+      # again, it is bound anew: a link made again has another index.
+      def release(interface)
+        sock = @lock.synchronize do
+          @own.delete(interface)
+          @socks.delete(interface)
+        end
+        sock&.close
+        nil
+      end
+
+      # The link's state from its flags: :running, :no_carrier (IFF_UP
+      # without IFF_RUNNING: measured, the far end of a veth set down),
+      # :admin_down, or :gone.
+      def link(interface)
+        flags = Socket.getifaddrs.find { _1.name == interface }&.flags
+        return :gone unless flags
+        return :admin_down unless flags.anybits?(Socket::IFF_UP)
+
+        flags.anybits?(Socket::IFF_RUNNING) ? :running : :no_carrier
+      end
+
       # Core's transport call.
       def deliver(octets, interface:, to:, port:)
         sock = @lock.synchronize { @socks[interface] }
@@ -136,7 +158,7 @@ module RIP
       end
 
       def read(interface, sock)
-        own = @own[interface]
+        own = @lock.synchronize { @own[interface] }
         loop do
           octets, from = sock.recvfrom(MAX)
           next if from.ip_address == own

@@ -110,8 +110,9 @@ rip/daemon/         rip4rd and rip4r-cli, split as bfd4r's daemon:
                     events.rb, runner.rb (the one thread), api.rb (JSON
                     lines on a Unix socket), client.rb, cli.rb,
                     loopback.rb (an in-memory network for tests),
-                    udp.rb (a socket per interface, port 520),
-                    server.rb (the rip4rd program)
+                    udp.rb (a socket per interface, port 520, and
+                    its link's state), link_watch.rb (netlink's link
+                    events), server.rb (the rip4rd program)
 rip/kernel/         rip4rd's routes in the kernel: netlink.rb (rtnetlink
                     in Ruby, ospfv2's), writer.rb (only our own routes,
                     as ospfd's Fib::Manager), memory.rb (a kernel for
@@ -126,7 +127,9 @@ test/functional/    the functional tier: Routers, faults and behaviours,
                     daemons' Cores over Loopback, the API on a socket,
                     in one process; test/run_functional.rb runs it
 test/interop/       the root tier: against FRR's ripd and ripngd, and
-                    rip4rd in namespaces on port 520 and in the kernel;
+                    rip4rd in namespaces on port 520, in the kernel and
+                    with links that fail; test/support/rip4rd_lab.rb
+                    makes the namespaces;
                     test/run_interop.rb runs it
 test/support/       helpers for the tests
 test/fixtures/      captures of FRR's ripd and ripngd
@@ -366,9 +369,9 @@ profile that allows only FRR's default paths, and the harness uses its
 own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
-`test/interop/daemon_test.rb` and `kernel_test.rb` need root but no
-FRR: `rip4rd` in namespaces, on port 520 and with the kernel, about
-30 s each. They run on ospflab with the profile loaded, and alone:
+`test/interop/daemon_test.rb`, `kernel_test.rb` and `links_test.rb`
+need root but no FRR: `rip4rd` in namespaces, on port 520, with the
+kernel and with links that fail, 15 to 30 s each. They run on ospflab with the profile loaded, and alone:
 
 ```sh
 sudo env "PATH=$PATH" bundle exec ruby -I. test/interop/kernel_test.rb
@@ -454,7 +457,7 @@ pull request with its tests, into `develop-rip4r`.
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
-| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10 |
+| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
@@ -477,7 +480,7 @@ kernel writer when 4c was built, to keep one topic a pull request.
 | 4a | The daemon without sockets: the file, `Core`, events, the `Runner`, the API, the client, `rip4r-cli`, `Loopback` | Built, #8 |
 | 4b | UDP sockets per interface (`SO_BINDTODEVICE`, 224.0.0.9 joined), the `rip4rd` program | Built, #9 |
 | 4c | The kernel writer: netlink, protocol 189, metric 120, only its own routes, tested beside a static and an OSPF route | Built, #10 |
-| 4d | Links: an interface that loses carrier or goes away, from netlink's link events, as ospfd's `LinkWatch` | Not started |
+| 4d | Links: an interface that loses carrier or goes away, from netlink's link events, as ospfd's `LinkWatch` | Built, #11 |
 | 4e | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Not started |
 | 4f | `rip4r capture` | Not started |
 | 4g | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Not started |
@@ -593,7 +596,8 @@ Each has a test in `test/unit/daemon/udp_test.rb`, `runner_test.rb`,
   containerlab adds a container's links after it starts. Once open, it
   asks its neighbors for their tables (3.9.1), as at start; the Router
   does so for any interface added after start.
-- A link that goes away later, or loses carrier, is part 4d's: netlink.
+- A link that goes away later, or loses carrier, is part 4d's: netlink
+  (built, below).
 - A message that raises leaves the Runner's loop running: it is counted
   as `receive_errors` and logged. Before, the loop ended and every API
   call waited for ever.
@@ -630,6 +634,34 @@ or `test/interop/kernel_test.rb`.
   rip4rd, about 30 s. A writer that replaced instead of adding fails it
   and the unit tests both (checked by mutation).
 
+### Step 4d, as built
+
+Measured first, on Linux 7.0 with a veth pair in two namespaces: the far
+end set down leaves our `IFF_UP` and takes `IFF_RUNNING`; our end set
+down takes both; a deleted link is gone from `getifaddrs`. Each change
+comes as a netlink link message, `RTM_NEWLINK` or `RTM_DELLINK`.
+
+- `LinkWatch` is ospfv2's: a netlink socket in the link group, read on
+  its own thread, joined without privilege. A link message pushes
+  `:links` on the Runner's queue; the message is not decoded, since the
+  Core reads the flags again (`Udp#link`).
+- An interface in service whose link is not running goes down at once:
+  `Router#interface_down`, so its routes leave the kernel and the other
+  interfaces get them at 16 (3.8), not when they time out 180 s later.
+  Its socket closes, since a link made again has another index; it
+  waits, with the reason (`no carrier`, `administratively down`, `not
+  there`) in `show.interfaces`, and comes back on the next link message
+  or the retry every second, asking its neighbors for their tables.
+- The kernel writer reads the interface indexes again on a link
+  message, and tries what it was refused. Found by `links_test.rb`: a
+  link made again kept its old index, and the kernel refused the route
+  with `Network is unreachable`.
+- `test/interop/links_test.rb`, as root, about 15 s: carrier lost, the
+  route leaves the kernel in under 2 s; carrier back; the link deleted
+  and made again; our end set down. Without `LinkWatch`, three of its
+  four tests fail (checked by mutation). `kernel_test.rb` now uses the
+  same lab helper, `test/support/rip4rd_lab.rb`.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -657,3 +689,5 @@ or `test/interop/kernel_test.rb`.
 - 2026-12-14: step 4c, the kernel writer, opened as #10 into
   `develop-rip4r`; links split from it as part 4d, so step 4 has seven
   parts.
+- 2026-12-14: #10 merged (6472c6c), its push run green.
+- 2026-12-14: step 4d, links, opened as #11 into `develop-rip4r`.
