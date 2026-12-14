@@ -137,6 +137,10 @@ docs/               building-objects.md, then daemon.md, sim.md,
   One test file per source file, with the same name and `_test.rb`.
 - **Every Validation rule has a test named for it.** A test fails on a
   rule without one.
+- **The rules are `rip.md`'s table, checked against the RFCs in step 1.**
+  Three were added then: `unknown_afi` (RFC 2453 3.6 and 5.2: an entry
+  of another family is not IP's), `bad_prefix_length` (RFC 2080 2.4.2)
+  and `next_hop_not_link_local` (RFC 2080 2.1.1).
 - **Runtime gems: none.** `json`, `socket`, `openssl` and `yaml` ship
   with Ruby. A gem needs a reason in the pull request.
 - **One thread owns the protocol state.** Socket readers and the API
@@ -187,6 +191,24 @@ tests, the mixed-vendor test and routescope's labs. They do not replace
 it. Released FRR only, never FRR built from master: the runner's Ubuntu
 package in CI, and `quay.io/frrouting/frr:10.7.1` on ospflab.
 
+Measured from FRR 10.7.1's `ripd` and `ripngd`, two routers on one
+Docker network on ospflab, 2026-12-14 (`test/fixtures/frr-*.pcap`,
+held by `test/unit/frr_fixtures_test.rb`):
+
+- Each starts with a whole table request, then answers the other's
+  request by unicast to port 520 (521), then multicasts updates.
+- Its requests carry no authentication entry, even with a password or
+  MD5 configured. A receiver that discards unauthenticated messages
+  (RFC 2453 5.2) leaves FRR's requests unanswered; FRR then learns from
+  the periodic updates.
+- Keyed MD5: the Authentication Data Length is 20 by default, the
+  digest's 16 plus the trailer's four octets, and 16 with
+  `ip rip authentication mode md5 auth-length rfc`. The Packet Length is
+  RFC 4822's. Each sender's sequence numbers start at 0 and go up by one
+  a message.
+- RIPng: multicast updates go with hop limit 255. The unicast response
+  to a request went with 64, which RFC 2080 2.4.2 allows.
+
 ## Interop in stages, and receive policies
 
 routescope's `docs/design/protocol-conventions.md`, amendments 1 and 2
@@ -223,6 +245,10 @@ repository:
 bundle exec ruby test/run_unit.rb
 bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
 ```
+
+`test/fixtures/` holds FRR's captures. `test/fixtures/record-frr.sh`
+records them again: two FRR containers on a Docker network of their own,
+captured on its bridge. It needs Docker and `sudo tcpdump`.
 
 The interop tier comes with step 4. A case there omits without FRR
 unless `RIP4R_REQUIRE_FRR` is set; CI sets it.
@@ -302,7 +328,7 @@ pull request with its tests, into `develop`.
 
 | Step | Status |
 | --- | --- |
-| 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Not started |
+| 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Not started |
 | 3. `Fault` and `Behaviour`, the functional tier | Not started |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | Not started |
@@ -320,3 +346,4 @@ VRFs (RFC 4364 section 7), and RIP on demand circuits (RFC 2091).
 ### The develop branch, as it goes
 
 - 2026-12-14: `develop` cut from `master`'s first commit.
+- 2026-12-14: step 1, the codec, opened as #1 into `develop`.

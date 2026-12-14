@@ -1,0 +1,47 @@
+name: test
+
+# Each commit runs once: a pull request's commits through pull_request,
+# master and develop through push (CLAUDE.md, "Branches"). A newer push
+# to a pull request cancels its older run; a run on master or develop
+# is never cancelled. As bfd4r's and ldp4r's, with develop beside
+# master.
+on:
+  push:
+    branches: [master, develop]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop') && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/develop' }}
+
+jobs:
+  # The unit tier. Branch protection requires each of ruby 3.2 to 4.0
+  # on master and develop. The interop tier, against FRR's ripd, comes
+  # with rip.md's step 4.
+  ruby:
+    name: ruby ${{ matrix.ruby }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Quote versions: unquoted, YAML reads 4.0 as the number 4.
+        # From the gemspec's required_ruby_version, 3.2, to the newest.
+        ruby: ['3.2', '3.3', '3.4', '4.0']
+        experimental: [false]
+        include:
+          - ruby: head
+            experimental: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Unit tests
+        run: bundle exec ruby test/run_unit.rb
+      - name: Unit tests with frozen string literals
+        # Catches code that mutates a string literal before Ruby freezes them.
+        run: bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
