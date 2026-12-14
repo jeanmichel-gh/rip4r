@@ -37,6 +37,14 @@ module RIP
           rip4r-cli show.neighbors                 every router heard, and what it got wrong
           rip4r-cli show.interfaces                each interface's switches and counts
           rip4r-cli show.configuration             the running file, its passwords masked
+          rip4r-cli show.configuration format=set  the same as set lines; candidate=true for the candidate
+          rip4r-cli config.load '{"lines":["set interfaces eth1 cost 2"]}'
+                                                   lines on the candidate; config.replace for all of it
+          rip4r-cli config.compare                 the candidate's changes, as set and delete lines
+          rip4r-cli config.commit check=true       what a commit would do; comment=WORDS does it
+          rip4r-cli config.discard                 the candidate back to the running file
+          rip4r-cli config.history                 the commits, newest first
+          rip4r-cli config.rollback number=1       an earlier file as the candidate
           rip4r-cli show.counters                  the router's counts
           rip4r-cli clear.routes                   drop learned routes and ask the neighbors again
           rip4r-cli events.subscribe kinds=route   a stream, one line per event

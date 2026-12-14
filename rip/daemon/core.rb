@@ -23,6 +23,7 @@
 require 'rip/router'
 require 'rip/daemon/config'
 require 'rip/daemon/events'
+require 'rip/daemon/candidate'
 require 'rip/kernel/writer'
 
 module RIP
@@ -64,8 +65,19 @@ module RIP
       RETRY = 1.0
       # What the transport says of a link, as a reason to wait.
       LINK_PROBLEMS = { gone: 'not there', no_carrier: 'no carrier', admin_down: 'administratively down' }.freeze
+      # Why a key cannot change while rip4rd runs, by its first word: a
+      # commit that changes one is refused, naming it. The rest a commit
+      # applies: a redistributed route at once, an interface added or
+      # taken away, and an interface's own keys by taking it down and up.
+      RESTART = {
+        'socket' => 'the API socket is bound once, and this request came on it',
+        'timers' => 'the Router reads them once, when it is built, and every route\'s timers run on them',
+        'halfway' => 'the Router reads it once, when it is built',
+        'policy' => 'the Router reads it once, when it is built',
+        'kernel' => 'the kernel writer is built once, when rip4rd starts, and the routes it put in carry the old metric, protocol and table'
+      }.freeze
 
-      attr_reader :config, :router, :events, :scheduler
+      attr_reader :config, :router, :events, :scheduler, :candidate
 
       # kernel: a Kernel::Netlink, or Kernel::Memory in a test; nil puts
       # nothing in the kernel.
@@ -86,11 +98,48 @@ module RIP
         @router.on_send { |s| send_out(s) }
         @router.on_event { |type, data| publish(type, data) }
         @waiting = {}
+        @redistributed = {}
         config.interfaces.each { |name, o| bring_up(name, o) }
-        config.redistribute.each { |r| @router.originate(r[:prefix], metric: r[:metric], tag: r.fetch(:tag, 0)) }
+        config.redistribute.each { |r| originate(r) }
+        @candidate = Candidate.new(self)
       end
 
       def now = @scheduler.now
+      def wall = @scheduler.clock.wall
+
+      # A commit: what changing to config costs, and with check false,
+      # doing it. { errors:, warnings: }; with errors, nothing is done.
+      def reconfigure(config, check: false)
+        before = SetLines.leaves(@config.tree)
+        after = SetLines.leaves(config.tree)
+        errors = (before.keys | after.keys).reject { before[_1] == after[_1] }.select { RESTART.key?(_1.first) }.map do |path|
+          "#{path.join(' ')} cannot change while rip4rd runs: #{RESTART[path.first]}; change the file and restart rip4rd"
+        end
+        was = @config.interfaces
+        now = config.interfaces
+        gone = was.keys - now.keys
+        moved = (was.keys & now.keys).reject { was[_1] == now[_1] }
+        warnings = gone.map { "#{_1} leaves RIP: the routes learned on it are deleted" } +
+                   moved.map do |n|
+                     keys = (was[n].keys | now[n].keys).reject { was[n][_1] == now[n][_1] }
+                     "#{n} goes down and up again for #{keys.join(', ')}: the routes learned on it are deleted, " \
+                       'and its neighbors asked again'
+                   end
+        return { errors: errors, warnings: warnings } if check || !errors.empty?
+
+        (gone + moved).each { leave(_1) }
+        @config = config
+        (moved + (now.keys - was.keys)).each { bring_up(_1, now[_1]) }
+        routes = config.redistribute.to_h { [_1[:prefix], _1] }
+        (@redistributed.keys - routes.keys).each do |prefix|
+          @router.withdraw(prefix)
+          @redistributed.delete(prefix)
+        end
+        routes.each_value { |r| originate(r) unless @redistributed[r[:prefix]] == r }
+        @events.publish(:config, "commit: #{warnings.size} interface(s) changed, #{config.redistribute.size} " \
+                                 'redistributed route(s)', data: { warnings: warnings })
+        { errors: [], warnings: warnings }
+      end
 
       def start
         @writer&.start
@@ -185,8 +234,9 @@ module RIP
         @writer ? @writer.to_hash.merge(install: true) : { install: false }
       end
 
-      # show.configuration: the file, each secret masked.
-      def configuration = @config.shown
+      # show.configuration: the running file or the candidate, each
+      # secret masked.
+      def configuration(params = {}) = @candidate.configuration(params)
 
       # One of the daemon's own counts, shown in show.counters.
       def count(name)
@@ -213,6 +263,21 @@ module RIP
         @events.publish(:config, "#{name} opened", data: { interface: name }) if @waiting.delete(name)
       rescue SystemCallError, IOError => e
         wait(name, options, e.message)
+      end
+
+      # A redistributed route sent, or sent again with its new metric or
+      # tag.
+      def originate(route)
+        @router.originate(route[:prefix], metric: route[:metric], tag: route.fetch(:tag, 0))
+        @redistributed[route[:prefix]] = route
+      end
+
+      # An interface taken out of RIP by a commit: out of the Router, its
+      # socket closed, no longer waited for.
+      def leave(name)
+        @router.interface_down(name) if @router.interfaces.key?(name)
+        @transport.release(name) if @transport.respond_to?(:release)
+        @waiting.delete(name)
       end
 
       # Said once for each reason it waits for.

@@ -65,10 +65,19 @@ module RIP
         'show.routes' => ->(a, p) { a.routes(p) },
         'show.neighbors' => ->(a, p) { a.neighbors(p) },
         'show.interfaces' => ->(a, _p) { a.interfaces },
-        'show.configuration' => ->(a, _p) { a.configuration },
+        'show.configuration' => ->(a, p) { a.candidate(:configuration, p) },
         'show.counters' => ->(a, _p) { a.counters },
         'show.kernel' => ->(a, _p) { a.kernel },
-        'clear.routes' => ->(a, _p) { a.clear }
+        'clear.routes' => ->(a, _p) { a.clear },
+        # The candidate and commit, as bgp4rd's (Candidate).
+        'config.changed' => ->(a, p) { a.candidate(:changed?, p) },
+        'config.compare' => ->(a, p) { a.candidate(:compare, p) },
+        'config.replace' => ->(a, p) { a.candidate(:replace, p) },
+        'config.load' => ->(a, p) { a.candidate(:load, p) },
+        'config.discard' => ->(a, p) { a.candidate(:discard, p) },
+        'config.commit' => ->(a, p) { a.candidate(:commit, p) },
+        'config.history' => ->(a, p) { a.candidate(:history, p) },
+        'config.rollback' => ->(a, p) { a.candidate(:rollback, p) }
       }.freeze
       STREAM_METHODS = %w[events.subscribe events.unsubscribe].freeze
 
@@ -155,8 +164,9 @@ module RIP
         @runner.on_loop(&:interfaces)
       end
 
-      def configuration
-        @runner.on_loop(&:configuration)
+      # show.configuration and config.*: the Core's candidate, on the loop.
+      def candidate(method, p)
+        @runner.on_loop { |c| c.candidate.public_send(method, p) }
       end
 
       def counters

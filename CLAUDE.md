@@ -112,7 +112,9 @@ rip/daemon/         rip4rd and rip4r-cli, split as bfd4r's daemon:
                     loopback.rb (an in-memory network for tests),
                     udp.rb (a socket per interface, port 520, and
                     its link's state), link_watch.rb (netlink's link
-                    events), server.rb (the rip4rd program)
+                    events), candidate.rb (config.*: the candidate,
+                    commit and rollback), set_lines.rb (the file as set
+                    lines), server.rb (the rip4rd program)
 rip/kernel/         rip4rd's routes in the kernel: netlink.rb (rtnetlink
                     in Ruby, ospfv2's), writer.rb (only our own routes,
                     as ospfd's Fib::Manager), memory.rb (a kernel for
@@ -127,8 +129,8 @@ test/functional/    the functional tier: Routers, faults and behaviours,
                     daemons' Cores over Loopback, the API on a socket,
                     in one process; test/run_functional.rb runs it
 test/interop/       the root tier: against FRR's ripd and ripngd, and
-                    rip4rd in namespaces on port 520, in the kernel and
-                    with links that fail; test/support/rip4rd_lab.rb
+                    rip4rd in namespaces on port 520, in the kernel,
+                    with links that fail and with commits; test/support/rip4rd_lab.rb
                     makes the namespaces;
                     test/run_interop.rb runs it
 test/support/       helpers for the tests
@@ -369,9 +371,10 @@ profile that allows only FRR's default paths, and the harness uses its
 own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
-`test/interop/daemon_test.rb`, `kernel_test.rb` and `links_test.rb`
-need root but no FRR: `rip4rd` in namespaces, on port 520, with the
-kernel and with links that fail, 15 to 30 s each. They run on ospflab with the profile loaded, and alone:
+`test/interop/daemon_test.rb`, `kernel_test.rb`, `links_test.rb` and
+`config_test.rb` need root but no FRR: `rip4rd` in namespaces, on port
+520, with the kernel, with links that fail and with commits, 3 to 30 s
+each. They run on ospflab with the profile loaded, and alone:
 
 ```sh
 sudo env "PATH=$PATH" bundle exec ruby -I. test/interop/kernel_test.rb
@@ -457,7 +460,7 @@ pull request with its tests, into `develop-rip4r`.
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
-| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 |
+| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
@@ -481,7 +484,7 @@ kernel writer when 4c was built, to keep one topic a pull request.
 | 4b | UDP sockets per interface (`SO_BINDTODEVICE`, 224.0.0.9 joined), the `rip4rd` program | Built, #9 |
 | 4c | The kernel writer: netlink, protocol 189, metric 120, only its own routes, tested beside a static and an OSPF route | Built, #10 |
 | 4d | Links: an interface that loses carrier or goes away, from netlink's link events, as ospfd's `LinkWatch` | Built, #11 |
-| 4e | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Not started |
+| 4e | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Built, #13 |
 | 4f | `rip4r capture` | Not started |
 | 4g | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Not started |
 
@@ -667,6 +670,35 @@ comes as a netlink link message, `RTM_NEWLINK` or `RTM_DELLINK`.
   interfaces still waiting, so the routes went only on the timeout.
   Found by review after #11; `runner_test.rb` failed first.
 
+### Step 4e, as built
+
+Each has a test in `test/unit/daemon/candidate_test.rb`,
+`set_lines_test.rb`, `api_test.rb` or `test/interop/config_test.rb`.
+
+- The methods and their answers are bgp4rd's, which routescope's Config
+  pane reads: `show.configuration` with `format: set` and `candidate:
+  true`, `config.changed`, `compare`, `replace`, `load`, `discard`,
+  `commit` (`check`, `comment`), `history` and `rollback`. Without
+  `format`, `show.configuration` answers the mapping, as before.
+- Set lines are the file's paths, a redistributed route named by its
+  prefix: `set redistribute 10.9.0.0/16 metric 2`. A quoted word stays a
+  word, so a password `"1234"` is not a number.
+- The candidate is always a file rip4rd would read, defaults in: lines
+  that Config refuses leave it, and a key left out compares the same as
+  one at its default.
+- A password sent back as the mask keeps the running one (rip.md); a
+  changed one shows masked in `compare`. No secret leaves the API.
+- A commit applies a redistributed route at once, adds or takes away an
+  interface, and takes an interface down and up for its own keys, said
+  in `warnings`. A key the Router or the kernel writer reads once
+  (`socket`, `timers`, `halfway`, `policy`, `kernel`) refuses the
+  commit, by name and why, and nothing is done.
+- A commit changes the running rip4rd, not its file; 20 rollbacks are
+  kept. The Candidate lives in the Core, on the loop's thread, so it
+  needs no lock, where bgp4rd's has one.
+- A commit that sent no new redistributed route fails the unit and root
+  tests both (checked by mutation).
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -699,3 +731,5 @@ comes as a netlink link message, `RTM_NEWLINK` or `RTM_DELLINK`.
 - 2026-12-14: #11 merged (857d07d), its push run green.
 - 2026-12-14: a review of #11 found a carrier lost at startup, before
   `LinkWatch` subscribes, missed; fixed in its own pull request, #12.
+- 2026-12-14: #12 merged (e28b05a), its push run green.
+- 2026-12-14: step 4e, `config.*`, opened as #13 into `develop-rip4r`.
