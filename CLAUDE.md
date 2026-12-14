@@ -33,41 +33,44 @@ then what bfd4r and ldp4r do, then bgp4r and vtep4r.
 
 ## Branches
 
-rip4r is the first repository built on a long-lived `develop` branch,
+rip4r is the first repository built on a long-lived `develop-rip4r` branch,
 an experiment (routescope `docs/design/develop-branch.md`, approved
 2026-12-14). The owner judges it after RIP's first version, before
 EIGRP and PIM-SM start.
 
 - `master` holds what the other repositories may use: routescope's
-  pins, vm-update, `:latest` images. `develop` holds RIP while it is
-  built. `develop` was cut from `master`'s first commit.
+  pins, vm-update, `:latest` images. `develop-rip4r` holds RIP while it is
+  built. `develop-rip4r` was cut from `master`'s first commit.
+- **The long branch is named for its repository**, `develop-rip4r`, so
+  it is never taken for another protocol's: `develop-eigrp4r`,
+  `develop-pim4r` (the owner, 2026-12-14).
 - **A topic is a `claude/<topic>` branch, and its pull request's base
-  is `develop`**, never `master`. `gh pr create --base develop`.
-- Update a topic branch by rebasing on `origin/develop` and pushing
-  with `--force-with-lease`. Never merge `develop` into it.
+  is `develop-rip4r`**, never `master`. `gh pr create --base develop-rip4r`.
+- Update a topic branch by rebasing on `origin/develop-rip4r` and pushing
+  with `--force-with-lease`. Never merge `develop-rip4r` into it.
 - Every merge is a merge commit. The repository allows nothing else.
 - CI runs on pull requests into either branch, and on pushes to both.
   Both branches require its checks, refuse a force push and cannot be
   deleted. No review is required.
-- **`develop` merges into `master`** after `rip.md`'s step 6, by one
+- **`develop-rip4r` merges into `master`** after `rip.md`'s step 6, by one
   pull request with a merge commit, listing the topics it carries.
-  `develop` stays for RIPng (step 9) and FRR's behaviour (step 10), and
+  `develop-rip4r` stays for RIPng (step 9) and FRR's behaviour (step 10), and
   merges again after them.
-- A fix needed on `master` before then goes back to `develop` by a pull
-  request from `master` into `develop`, with a merge commit. None is
+- A fix needed on `master` before then goes back to `develop-rip4r` by a pull
+  request from `master` into `develop-rip4r`, with a merge commit. None is
   expected.
 - routescope's integration (step 7) waits for the merge into `master`:
   a routescope pin must be reachable from upstream `master`. An image
-  of `develop` on ospflab is a branch image, `rip4r:SHORTSHA`, from
-  `~/routescope/tools/vm-build rip4r develop --for PURPOSE`.
+  of `develop-rip4r` on ospflab is a branch image, `rip4r:SHORTSHA`, from
+  `~/routescope/tools/vm-build rip4r develop-rip4r --for PURPOSE`.
 
 ### What to record, to judge the model
 
 Kept in "Where the work is going", below, as the work goes:
 
-- each merge into `develop`, its date and pull request;
-- any time `develop` went red after a topic merged green;
-- any merge from `master` into `develop`, and its conflicts;
+- each merge into `develop-rip4r`, its date and pull request;
+- any time `develop-rip4r` went red after a topic merged green;
+- any merge from `master` into `develop-rip4r`, and its conflicts;
 - any pull request opened against `master` by mistake;
 - at the merge into `master`: the days since the cut, its commits and
   lines, and whether its review found anything the topics' reviews
@@ -255,8 +258,8 @@ unless `RIP4R_REQUIRE_FRR` is set; CI sets it.
 
 ## Rules for agents
 
-- Work on a branch named `claude/<short-topic>`, **into `develop`**
-  ("Branches", above). Never push to `master` or `develop`.
+- Work on a branch named `claude/<short-topic>`, **into `develop-rip4r`**
+  ("Branches", above). Never push to `master` or `develop-rip4r`.
 - Do not stack a pull request on another one's branch.
 - One topic per pull request. Small diffs.
 - Run the full unit suite before opening a pull request. All tests
@@ -290,7 +293,7 @@ lab, stopping a gate halfway, editing a lab's files. The reasons are in
 routescope's `docs/design/shared-vm.md` (approved 2026-11-22).
 
 1. **An image tagged `:latest` is master.** `~/routescope/tools/vm-update.sh`
-   builds it from master. To run a branch or a commit, `develop`
+   builds it from master. To run a branch or a commit, `develop-rip4r`
    included, build it under its own tag, `NAME:SHORTSHA`, with
    `~/routescope/tools/vm-build REPO REF --for PURPOSE`, and remove it with
    `--rm` when its runs are done (routescope `docs/vm-build.md`). Never
@@ -324,17 +327,17 @@ AppArmor change needs the owner's word; run FRR from its image there.
 ## Where the work is going
 
 The steps are in routescope's `docs/design/rip.md`, "Work". Each is a
-pull request with its tests, into `develop`.
+pull request with its tests, into `develop-rip4r`.
 
 | Step | Status |
 | --- | --- |
-| 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | In review, #1 |
+| 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Not started |
 | 3. `Fault` and `Behaviour`, the functional tier | Not started |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | Not started |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
-| `develop` into `master` | After step 6 |
+| `develop-rip4r` into `master` | After step 6 |
 | 7. routescope: the integration, then its views | Waits for the merge into `master` |
 | 8. rip-lab and rip-frr | Not started |
 | 9. RIPng: the daemon, next hops, MTU, `ripngd` both ways | Not started |
@@ -343,7 +346,10 @@ pull request with its tests, into `develop`.
 Later, each with its own design: RIP as a PE to CE protocol in bgp4rd's
 VRFs (RFC 4364 section 7), and RIP on demand circuits (RFC 2091).
 
-### The develop branch, as it goes
+### The develop-rip4r branch, as it goes
 
-- 2026-12-14: `develop` cut from `master`'s first commit.
-- 2026-12-14: step 1, the codec, opened as #1 into `develop`.
+- 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
+- 2026-12-14: step 1, the codec, opened as #1 into `develop`; merged
+  the same day (e7a3a3c), its push run green.
+- 2026-12-14: `develop` renamed `develop-rip4r`, the owner's naming;
+  GitHub moved its protection with it.

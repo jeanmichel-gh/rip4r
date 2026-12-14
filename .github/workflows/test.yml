@@ -1,23 +1,23 @@
 name: test
 
 # Each commit runs once: a pull request's commits through pull_request,
-# master and develop through push (CLAUDE.md, "Branches"). A newer push
-# to a pull request cancels its older run; a run on master or develop
-# is never cancelled. As bfd4r's and ldp4r's, with develop beside
+# master and develop-rip4r through push (CLAUDE.md, "Branches"). A newer push
+# to a pull request cancels its older run; a run on master or develop-rip4r
+# is never cancelled. As bfd4r's and ldp4r's, with develop-rip4r beside
 # master.
 on:
   push:
-    branches: [master, develop]
+    branches: [master, develop-rip4r]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop') && github.run_id) || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/develop' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop-rip4r') && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/develop-rip4r' }}
 
 jobs:
   # The unit tier. Branch protection requires each of ruby 3.2 to 4.0
-  # on master and develop. The interop tier, against FRR's ripd, comes
+  # on master and develop-rip4r. The interop tier, against FRR's ripd, comes
   # with rip.md's step 4.
   ruby:
     name: ruby ${{ matrix.ruby }}
