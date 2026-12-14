@@ -123,7 +123,12 @@ rip/capture.rb      rip4r capture: tcpdump's pcap as JSON lines, for
                     routescope's packet pane; rip/capture/ holds the
                     field helper, the pcap reader and the frame layers
                     (the codec's to_capture is in its own files)
-rip/sim/            rip4r-sim
+rip/sim/            rip4r-sim, split as bfd4r-sim: config.rb (the file),
+                    wire.rb (the neighbor's socket, crafted sends and a
+                    raw socket for a forged source), injector.rb (send,
+                    faults, the neighbor and its scripts), http.rb,
+                    server.rb (the program); its thread is
+                    rip/runtime/loop.rb
 exe/                the programs
 test/unit/          the unit tier: one test file per source file
                     test/run_unit.rb runs them in one Ruby,
@@ -134,7 +139,8 @@ test/functional/    the functional tier: Routers, faults and behaviours,
                     in one process; test/run_functional.rb runs it
 test/interop/       the root tier: against FRR's ripd and ripngd, and
                     rip4rd in namespaces on port 520, in the kernel,
-                    with links that fail, with commits and captured; test/support/rip4rd_lab.rb
+                    with links that fail, with commits, captured, and
+                    against rip4r-sim; test/support/rip4rd_lab.rb
                     makes the namespaces;
                     test/run_interop.rb runs it
 test/support/       helpers for the tests
@@ -377,9 +383,10 @@ own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
 `test/interop/daemon_test.rb`, `kernel_test.rb`, `links_test.rb`,
-`config_test.rb` and `capture_test.rb` need root but no FRR: `rip4rd` in
-namespaces, on port 520, with the kernel, with links that fail, with
-commits and captured live (tcpdump too), 3 to 30 s each. They run on ospflab with the profile loaded, and alone:
+`config_test.rb`, `capture_test.rb` and `sim_test.rb` need root but no
+FRR: `rip4rd` in namespaces, on port 520, with the kernel, with links
+that fail, with commits, captured live (tcpdump too), and against
+`rip4r-sim`, 3 to 30 s each. They run on ospflab with the profile loaded, and alone:
 
 ```sh
 sudo env "PATH=$PATH" bundle exec ruby -I. test/interop/kernel_test.rb
@@ -466,7 +473,7 @@ pull request with its tests, into `develop-rip4r`.
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
-| 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
+| 5. `rip4r-sim` and the fault matrix against `rip4rd` | In two parts, below; 5a built, #16 |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
 | 7. routescope: the integration, then its views | Waits for the merge into `master` |
@@ -492,6 +499,16 @@ kernel writer when 4c was built, to keep one topic a pull request.
 | 4e | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Built, #13 |
 | 4f | `rip4r capture` | Built, #14 |
 | 4g | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Built, #15 |
+
+### Step 5, in parts
+
+As bfd4r's step 5 (bfd4r #7 and #8): the injector first, then the
+matrix it runs.
+
+| Part | What | Status |
+| --- | --- | --- |
+| 5a | `rip4r-sim`: crafted messages, catalog faults, a neighbor with routes and scripts, its HTTP API and program, `docs/sim.md` | Built, #16 |
+| 5b | The fault matrix: every catalog entry and behaviour against `rip4rd` in namespaces, `docs/fault-matrix.md` held by a unit test | Not started |
 
 ### Step 2, as built
 
@@ -763,6 +780,36 @@ Each has a test in `test/unit/capture/`, `test/unit/capture_test.rb` or
   comes back and so does the path. The path moved in 1.3 s and 3.8 s on
   CI's first two runs.
 
+### Step 5a, as built
+
+Each has a test in `test/unit/sim/`, `test/functional/sim_test.rb`,
+`sim_program_test.rb` or `test/interop/sim_test.rb`.
+
+- `rip4r-sim` is bfd4r-sim's shape with RIP's paths: `POST /api/send`,
+  `fault`, `neighbor`, `behave`, `routes` and `stop`, and the reads
+  `status`, `sent`, `received`, `catalog` and `events`. A POST carries
+  `X-RIP4R: routescope`. `docs/sim.md` lists them, held to the code by
+  `test/unit/docs/sim_test.rb`.
+- The neighbor is a `Router`, or a `Behaviour` over one, on the sim's
+  scheduler, on rip4rd's `Udp`: port 520 bound only while it runs. Its
+  sends go out while no script runs, its script's while one does.
+- `Behaviour#stop` ends a script: what it scheduled does nothing more,
+  and the Router sends unchanged.
+- A crafted message goes from a socket of its own, from the sim's
+  address and any port, with any TTL; with a source not its own, from a
+  raw socket (root), its IP and UDP headers built in `Sim::Wire`.
+  Measured on Linux 7.0: a forged source off the link arrives, multicast
+  and unicast; the receiver's own address as source does not, dropped
+  by its kernel, so `source_is_own` cannot be shown over the wire.
+- A fault answers what the receiver must be set to for it
+  (`receiver`): a password, RIP-1 only. The RIPng entries are refused
+  until step 9.
+- `Runtime::Loop` is the sim's one thread, bfd4r's; rip4rd's `Runner`
+  stays as it is, its loop bound to the Core.
+- `test/support/sim_pair.rb` joins an injector and a Core in memory, on
+  one manual clock. `Rip4rdLab#rip4r_sim` starts the sim in a
+  namespace, and `sim` calls its API from inside it.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -803,3 +850,6 @@ Each has a test in `test/unit/capture/`, `test/unit/capture_test.rb` or
 - 2026-12-14: #14 merged (1c37ada), its push run green.
 - 2026-12-14: step 4g, the wire check and the mixed-vendor test with
   FRR's `ripd`, opened as #15 into `develop-rip4r`.
+- 2026-12-14: #15 merged (fe0d48b), its push run green. Step 4 is built.
+- 2026-12-14: step 5 split in two, as bfd4r's; 5a, `rip4r-sim`, opened
+  as #16 into `develop-rip4r`.

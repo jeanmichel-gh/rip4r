@@ -39,6 +39,8 @@ require_relative 'frr_rip'
 #   lab.rip4rd('x', 'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' } })
 #   lab.call('x', 'show.routes')
 #   lab.frr('f', ['router rip', 'network eth1'])    # FRR's ripd in f's namespace
+#   lab.rip4r_sim('s', 'eth1', '10.0.12.3/24')      # rip4r-sim in s's namespace
+#   lab.sim('s', 'POST', '/api/neighbor', 'routes' => ['10.5.0.0/16'])
 #   lab.stop
 #
 # FRR runs natively, its daemons under -N with the namespace's name, as
@@ -143,6 +145,41 @@ class Rip4rdLab
     File.write(path, JSON.generate({ 'timers' => TIMERS }.merge(file).merge('socket' => socket(name))))
     @pids[name] = Process.spawn('ip', 'netns', 'exec', ns(name), RbConfig.ruby, "#{ROOT}/exe/rip4rd", '-f', path,
                                 '--log', log_path(name), out: File::NULL, err: File::NULL)
+  end
+
+  # rip4r-sim in name's namespace, on interface as address, its API on
+  # 127.0.0.1:8080 there; answers once the API does.
+  def rip4r_sim(name, interface, address)
+    path = File.join(@dir, "#{name}.sim.yml")
+    File.write(path, JSON.generate('interface' => interface, 'address' => address, 'api' => '127.0.0.1:8080'))
+    @pids[name] = Process.spawn('ip', 'netns', 'exec', ns(name), RbConfig.ruby, "#{ROOT}/exe/rip4r-sim", '-f', path,
+                                '--log', log_path(name), out: File::NULL, err: File::NULL)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+    until sim(name, 'GET', '/api')[0] == 200
+      raise "rip4r-sim in #{name} did not answer\n#{log(name)}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep 0.1
+    end
+  end
+
+  # One call to name's rip4r-sim, from inside its namespace, a POST with
+  # its header: [status, answer].
+  def sim(name, method, path, body = {})
+    script = <<~RUBY
+      begin
+        method, path, body = ARGV
+        http = Net::HTTP.new('127.0.0.1', 8080)
+        r = method == 'GET' ? http.get(path) : http.post(path, body, 'X-RIP4R' => 'routescope')
+        puts JSON.generate([r.code.to_i, JSON.parse(r.body)])
+      rescue SystemCallError => e
+        puts JSON.generate([0, e.message])
+      end
+    RUBY
+    out = IO.popen(['ip', 'netns', 'exec', ns(name), RbConfig.ruby, '-rjson', '-rnet/http', '-e', script,
+                    method, path, JSON.generate(body)], err: File::NULL, &:read)
+    JSON.parse(out)
+  rescue JSON::ParserError
+    [0, out]
   end
 
   def stop_rip4rd(name)

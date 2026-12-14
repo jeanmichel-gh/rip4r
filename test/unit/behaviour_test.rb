@@ -116,6 +116,28 @@ class Behaviour_Test < Test::Unit::TestCase
     assert times.each_cons(2).all? { |a, b| (b - a - 0.1).abs < 1e-9 }
   end
 
+  # rip4r-sim's POST /api/stop with script: the script's acts stop, and
+  # the Router sends as it would.
+  def test_a_stopped_script_does_no_more
+    peer(:poison, after: 2, period: 5)
+    @b.start
+    @s.advance(8)
+    @b.stop
+    assert @b.stopped?
+    @s.advance(25)
+    later = responses(from: 8)
+    refute_empty later, 'its regular updates go on'
+    assert later.all? { |_, routes| routes['10.0.12.0/24'] == 1 }, 'not poisoned'
+    assert_operator later.size, :<=, 2, 'no table every 5 s'
+
+    peer(:flap, after: 1, period: 4)
+    @b.start
+    @s.run_until(1.5)
+    @b.stop
+    @s.run_until(20)
+    assert_equal 16, @b.route(P).metric, 'not given back'
+  end
+
   # rip4r-sim's /api/behave takes a Router already running.
   def test_a_running_router_is_taken_over
     s = Runtime::Scheduler.new(Runtime::ManualClock.new)

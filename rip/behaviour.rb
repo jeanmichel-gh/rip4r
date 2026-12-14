@@ -121,6 +121,18 @@ module RIP
       @router.add_interface(name, **options)
     end
 
+    # The script stops: what it scheduled does nothing more, and what the
+    # Router sends goes out unchanged. The Router runs on, as rip4r-sim's
+    # POST /api/stop with script leaves it.
+    def stop
+      @stopped = true
+      @silent = false
+      @poison = false
+      self
+    end
+
+    def stopped? = @stopped || false
+
     # The Router starts, and the script from after.
     def start
       @router.originate(@prefix, metric: @metric) if @name == :flap && !@router.route(@prefix)
@@ -148,7 +160,7 @@ module RIP
     end
 
     def at(t, &block)
-      scheduler.at(t, &block)
+      scheduler.at(t) { block.call unless @stopped }
     end
 
     def script(t)
