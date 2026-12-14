@@ -22,6 +22,7 @@
 
 require 'test/unit'
 require 'rip/auth'
+require 'rip/message'
 
 class Auth_Test < Test::Unit::TestCase
   include RIP
