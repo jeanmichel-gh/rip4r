@@ -11,7 +11,7 @@ Gem::Specification.new do |s|
   s.license = 'GPL-3.0-or-later'
   s.require_paths = ['.']
   s.bindir = 'exe'
-  s.executables = %w[rip4rd rip4r-cli]
+  s.executables = %w[rip4rd rip4r-cli rip4r]
   # 3.2, as bfd4r, ldp4r, isis, ospfv2 and bgp4r.
   s.required_ruby_version = '>= 3.2'
   # A test must not load this file: git ls-files fails where there is

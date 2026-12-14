@@ -102,6 +102,30 @@ module RIP
       Codec.hex(encode)
     end
 
+    # The message's fields for the packet pane, from off octets into the
+    # frame: the header, the authentication entry, each entry, extra
+    # octets, and a keyed digest's trailer (RIP::Capture).
+    def to_capture(off = 0)
+      o = encode
+      kids = Capture.numbers(o, off, [['command', 1, ->(v) { COMMANDS.key?(v) ? "#{v} #{COMMANDS[v].capitalize}" : v.to_s }],
+                                      ['version', 1], ['must be zero', 2]])
+      at = Codec::HEADER
+      if @auth
+        kids << @auth.capture_entry(o.byteslice(at, Codec::ENTRY), off + at)
+        at += Codec::ENTRY
+      end
+      @entries.each do |e|
+        kids << e.to_capture(off + at)
+        at += e.encode.bytesize
+      end
+      unless @extra.empty?
+        kids << Capture.field('extra', off + at, @extra.bytesize, Capture.hex(@extra))
+        at += @extra.bytesize
+      end
+      kids << trailer_capture(o.byteslice(at..), off + at) if at < o.bytesize
+      Capture.field(capture_name, off, o.bytesize, nil, to_s, children: kids)
+    end
+
     def to_hash
       h = { command: command, version: @version }
       h[:auth] = @auth.to_hash if @auth
@@ -144,6 +168,18 @@ module RIP
     end
 
     private
+
+    def capture_name = 'RIP'
+
+    # RFC 4822 2.1's trailer: 0xFFFF, 0x0001, then the digest; anything
+    # else is shown as its octets.
+    def trailer_capture(o, off)
+      return Capture.field('trailer', off, o.bytesize, Capture.hex(o)) unless o.start_with?(Auth::Crypto::TRAILER)
+
+      kids = Capture.numbers(o, off, [['address family', 2, '0xffff authentication'], ['type', 2, '1 trailer']])
+      kids << Capture.field('authentication data', off + 4, o.bytesize - 4, Capture.hex(o.byteslice(4..))) if o.bytesize > 4
+      Capture.field('Authentication trailer', off, o.bytesize, nil, "#{o.bytesize - 4} octets of digest", children: kids)
+    end
 
     def entry_class
       @version >= 2 ? Entry::V2 : Entry::V1
@@ -234,6 +270,8 @@ module RIP
       end
 
       private
+
+      def capture_name = 'RIPng'
 
       def auth_first?(_body)
         false
