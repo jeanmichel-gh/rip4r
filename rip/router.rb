@@ -234,6 +234,8 @@ module RIP
       iface = Interface.new(name, **options)
       @interfaces[name] = iface
       install_local(iface.network, metric: iface.cost, kind: :connected, interface: name)
+      # After start, as at start: ask its neighbors for their tables (3.9.1).
+      ask_tables([iface]) if @started
       iface
     end
 
@@ -313,8 +315,8 @@ module RIP
 
     private
 
-    def ask_tables
-      @interfaces.each_value do |iface|
+    def ask_tables(interfaces = @interfaces.values)
+      interfaces.each do |iface|
         next if iface.send == :none
 
         version = iface.send == :rip1 ? 1 : 2
