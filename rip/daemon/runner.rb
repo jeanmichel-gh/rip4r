@@ -36,9 +36,10 @@ module RIP
       attr_reader :core, :scheduler
 
       # transport: what Core sends through. clock: a MonotonicClock unless
-      # a test gives another.
+      # a test gives another. logger: ->(level, message), RIP::Logging's.
       def initialize(transport:, clock: Runtime::MonotonicClock.new, random: Random.new, events: nil,
-                     config: Config.new)
+                     config: Config.new, logger: nil)
+        @logger = logger
         @scheduler = Runtime::Scheduler.new(clock)
         @core = Core.new(config: config, transport: transport, scheduler: @scheduler, random: random, events: events)
         @queue = Thread::Queue.new
@@ -104,7 +105,14 @@ module RIP
         case job[0]
         when :packet
           _, octets, interface, source, port = job
-          @core.receive(octets, interface: interface, source: source, port: port)
+          begin
+            @core.receive(octets, interface: interface, source: source, port: port)
+          rescue StandardError => e
+            # One message must not stop the daemon: it is counted and
+            # logged, and the loop goes on.
+            @core.count(:receive_errors)
+            @logger&.call(:error, "message from #{source} on #{interface}: #{e.class}: #{e.message}")
+          end
         when :call
           _, block, reply = job
           begin

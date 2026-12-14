@@ -58,6 +58,9 @@ module RIP
       # A message too short to read: what the daemon counts it as. It is
       # not a Validation finding, since there is no message to check.
       TOO_SHORT = :too_short
+      # Seconds between tries to open an interface that is not there yet:
+      # containerlab adds a container's links after it starts.
+      RETRY = 1.0
 
       attr_reader :config, :router, :events, :scheduler
 
@@ -72,7 +75,8 @@ module RIP
         @router = Router.new(scheduler: scheduler, random: random, **config.router_options)
         @router.on_send { |s| send_out(s) }
         @router.on_event { |type, data| publish(type, data) }
-        config.interfaces.each { |name, o| @router.add_interface(name, **o) }
+        @waiting = {}
+        config.interfaces.each { |name, o| bring_up(name, o) }
         config.redistribute.each { |r| @router.originate(r[:prefix], metric: r[:metric], tag: r.fetch(:tag, 0)) }
       end
 
@@ -82,6 +86,7 @@ module RIP
         @router.start
         @events.publish(:config, "rip4rd started: #{@config.interfaces.size} interface(s), " \
                                  "#{@config.redistribute.size} redistributed route(s)")
+        try_again
       end
 
       # Octets that came in on interface from source, port its UDP source
@@ -137,15 +142,23 @@ module RIP
         end
       end
 
-      # show.interfaces
+      # show.interfaces: those RIP runs on, then those the file names that
+      # could not be opened yet, with why.
       def interfaces
         @router.interfaces.values.map do |i|
-          i.to_hash.merge(counters: @by_interface[i.name].dup)
+          i.to_hash.merge(state: :up, counters: @by_interface[i.name].dup)
+        end + @waiting.map do |name, (o, error)|
+          { name: name, address: o[:address], state: :waiting, error: error }
         end
       end
 
       # show.configuration: the file, each secret masked.
       def configuration = @config.shown
+
+      # One of the daemon's own counts, shown in show.counters.
+      def count(name)
+        @own[name] += 1
+      end
 
       # The Router's counters and the daemon's own.
       def counters
@@ -153,6 +166,29 @@ module RIP
       end
 
       private
+
+      # The interface on the Router once its transport opens it; a
+      # transport with no open, as Loopback, has every interface at once.
+      def bring_up(name, options)
+        @transport.open(name, address: options[:address]) if @transport.respond_to?(:open)
+        @router.add_interface(name, **options)
+        @events.publish(:config, "#{name} opened", data: { interface: name }) if @waiting.delete(name)
+      rescue SystemCallError, IOError => e
+        unless @waiting.key?(name)
+          @events.publish(:config, "#{name} cannot be opened: #{e.message}; tried again every #{RETRY} s",
+                          level: :warn, data: { interface: name, error: e.message })
+        end
+        @waiting[name] = [options, e.message]
+      end
+
+      def try_again
+        return if @waiting.empty?
+
+        @scheduler.after(RETRY) do
+          @waiting.dup.each { |name, (o, _)| bring_up(name, o) }
+          try_again
+        end
+      end
 
       def heard(interface, source)
         n = @neighbors[[interface, source]]

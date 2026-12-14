@@ -107,7 +107,7 @@ class Core_Test < Test::Unit::TestCase
     hear
     i = @core.interfaces
     assert_equal [{ name: 'eth1', address: '10.0.12.1/24', cost: 1, send: :rip2, receive: :both,
-                    split_horizon: :poisoned_reverse }, { auth: :password }],
+                    split_horizon: :poisoned_reverse, state: :up }, { auth: :password }],
                  [i[0].except(:counters), i[1].slice(:auth)]
     assert_equal 1, i[0][:counters][:received]
     assert_operator i[0][:counters][:sent], :>=, 1
@@ -138,6 +138,47 @@ class Core_Test < Test::Unit::TestCase
 
   def test_show_configuration_is_masked
     assert_equal 'redacted', @core.configuration[:interfaces]['eth2'][:password]
+  end
+
+  # A transport that opens an interface only from a given time, as one
+  # whose link containerlab adds after the container starts.
+  class LateWire < Wire
+    def initialize(scheduler, ready_at)
+      super()
+      @s = scheduler
+      @ready_at = ready_at
+    end
+
+    def open(name, address:)
+      _ = address
+      raise Errno::ENODEV, name if @ready_at[name] && @s.now < @ready_at[name]
+
+      true
+    end
+  end
+
+  def test_an_interface_not_there_is_tried_again_every_second
+    s = Runtime::Scheduler.new(Runtime::ManualClock.new)
+    wire = LateWire.new(s, 'eth2' => 2.5)
+    config = Daemon::Config.new('interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' },
+                                                  'eth2' => { 'address' => '10.0.13.1/24' } })
+    core = Daemon::Core.new(config: config, transport: wire, scheduler: s, random: Random.new(1))
+    core.start
+    s.run_due
+    assert_equal [%w[eth1 up], %w[eth2 waiting]], core.interfaces.map { [_1[:name], _1[:state].to_s] }
+    assert_equal 'No such device - eth2', core.interfaces.last[:error]
+    assert_equal ['eth1'], wire.sent.select { _1[3].request? }.map(&:first)
+    s.run_until(2)
+    assert_nil core.routes.find { _1[:prefix] == '10.0.13.0/24' }
+    s.run_until(3)
+    assert_equal [%w[eth1 up], %w[eth2 up]], core.interfaces.map { [_1[:name], _1[:state].to_s] }
+    assert_equal %w[eth1 eth2], wire.sent.select { _1[3].request? }.map(&:first)
+    assert_equal 1, core.routes.find { _1[:prefix] == '10.0.13.0/24' }[:metric]
+    messages = core.events.since(0).select { _1.kind == :config }.map(&:message)
+    assert_equal 1, messages.grep(/eth2 cannot be opened: No such device - eth2; tried again every 1.0 s/).size
+    assert_include messages, 'eth2 opened'
+    s.run_until(10)
+    assert_equal 2, wire.sent.count { _1[3].request? }, 'no more tries once open'
   end
 
   def test_counters_are_the_routers_and_the_daemons

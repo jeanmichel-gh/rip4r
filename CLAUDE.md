@@ -109,7 +109,9 @@ rip/daemon/         rip4rd and rip4r-cli, split as bfd4r's daemon:
                     neighbors, show methods; no sockets or threads),
                     events.rb, runner.rb (the one thread), api.rb (JSON
                     lines on a Unix socket), client.rb, cli.rb,
-                    loopback.rb (an in-memory network for tests)
+                    loopback.rb (an in-memory network for tests),
+                    udp.rb (a socket per interface, port 520),
+                    server.rb (the rip4rd program)
 rip/sim/            rip4r-sim
 exe/                the programs
 test/unit/          the unit tier: one test file per source file
@@ -119,7 +121,8 @@ test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier: Routers, faults and behaviours,
                     daemons' Cores over Loopback, the API on a socket,
                     in one process; test/run_functional.rb runs it
-test/interop/       the interop tier: against FRR's ripd and ripngd, root;
+test/interop/       the root tier: against FRR's ripd and ripngd, and
+                    rip4rd in namespaces on port 520;
                     test/run_interop.rb runs it
 test/support/       helpers for the tests
 test/fixtures/      captures of FRR's ripd and ripngd
@@ -344,6 +347,14 @@ profile that allows only FRR's default paths, and the harness uses its
 own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
+`test/interop/daemon_test.rb` needs root but no FRR: three `rip4rd` in
+namespaces, on port 520, about 30 s. It runs on ospflab with the
+profile loaded, and alone:
+
+```sh
+sudo env "PATH=$PATH" bundle exec ruby -I. test/interop/daemon_test.rb
+```
+
 ## Rules for agents
 
 - Work on a branch named `claude/<short-topic>`, **into `develop-rip4r`**
@@ -424,7 +435,7 @@ pull request with its tests, into `develop-rip4r`.
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
-| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In six parts, below; 4a built, #8 |
+| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In six parts, below; 4a built, #8; 4b built, #9 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
@@ -444,7 +455,7 @@ each with its tests, in this order:
 | Part | What | Status |
 | --- | --- | --- |
 | 4a | The daemon without sockets: the file, `Core`, events, the `Runner`, the API, the client, `rip4r-cli`, `Loopback` | Built, #8 |
-| 4b | UDP sockets per interface (`SO_BINDTODEVICE`, 224.0.0.9 joined), the `rip4rd` program | Not started |
+| 4b | UDP sockets per interface (`SO_BINDTODEVICE`, 224.0.0.9 joined), the `rip4rd` program | Built, #9 |
 | 4c | The kernel writer: netlink, protocol 189, metric 120, only its own routes, tested beside a static and an OSPF route | Not started |
 | 4d | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Not started |
 | 4e | `rip4r capture` | Not started |
@@ -541,6 +552,36 @@ or `test/functional/api_test.rb`.
 - `config.*`, rip.md's candidate and commit, is part 4d. `rip4rd`
   itself comes with the sockets, part 4b.
 
+### Step 4b, as built
+
+Each has a test in `test/unit/daemon/udp_test.rb`, `runner_test.rb`,
+`core_test.rb`, `test/functional/programs_test.rb` or
+`test/interop/daemon_test.rb`.
+
+- One socket per interface on 0.0.0.0, port 520, bound with
+  `SO_BINDTODEVICE` and joined to 224.0.0.9 on that interface, as
+  ldp4r's Hello sockets. Measured on Linux 7.0 in two namespaces: a
+  multicast, a subnet broadcast and a unicast each reach the one socket
+  of the interface they came in on, once.
+- Our multicast does not come back (`IP_MULTICAST_LOOP` off), but our
+  broadcast does, so what comes from the interface's own address is
+  dropped before the Router.
+- An interface the file names that is not there yet waits, and is tried
+  again every second on the scheduler, since no thread may sleep;
+  `show.interfaces` gives it as `waiting` with the kernel's reason.
+  containerlab adds a container's links after it starts. Once open, it
+  asks its neighbors for their tables (3.9.1), as at start; the Router
+  does so for any interface added after start.
+- A link that goes away later, or loses carrier, is part 4c's: netlink.
+- A message that raises leaves the Runner's loop running: it is counted
+  as `receive_errors` and logged. Before, the loop ended and every API
+  call waited for ever.
+- `rip4rd` sets its INT and TERM traps before its API answers, so a
+  TERM while it starts still runs its cleanup. bfd4r's Server sets them
+  after; it is noted in #9.
+- `-p PORT` gives another UDP port, for a test without root; port 520
+  needs root, and `SO_BINDTODEVICE` has needed none since Linux 5.7.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -561,3 +602,6 @@ or `test/functional/api_test.rb`.
   opened as #7 into `develop-rip4r`, after #6.
 - 2026-12-14: step 4 split in six parts; 4a, the daemon without
   sockets, opened as #8 into `develop-rip4r`.
+- 2026-12-14: #8 merged (d568e5d), its push run green.
+- 2026-12-14: step 4b, UDP sockets and the `rip4rd` program, opened as
+  #9 into `develop-rip4r`.

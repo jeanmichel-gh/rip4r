@@ -253,6 +253,24 @@ class Router_Test < Test::Unit::TestCase
   # interface asks for the tables again (3.9.1). The answers bring the
   # routes back at once, since a route in deletion takes any lower
   # metric. Local routes stay as they are.
+  # An interface that comes after start, as one rip4rd finds late: it
+  # asks its neighbors for their tables (3.9.1), as the first ones did at
+  # start, and its network goes out in a triggered update.
+  def test_an_interface_added_after_start_asks_for_the_tables
+    @r.start
+    at(10)
+    sent = @sent.size
+    @r.add_interface('e3', address: '10.0.14.1/24')
+    @s.run_due
+    requests = @sent[sent..].map(&:last).select { _1.message.request? }
+    assert_equal ['e3'], requests.map(&:interface)
+    assert requests.first.message.whole_table?
+    updates = @sent[sent..].map(&:last).select { _1.message.response? }
+    # e3 too: split horizon spares a connected network.
+    assert_equal %w[e1 e2 e3], updates.map(&:interface).sort
+    assert updates.all? { |u| u.message.entries.map { _1.to_hash[:prefix] } == ['10.0.14.0/24'] }
+  end
+
   def test_clear_drops_learned_routes_and_asks_again
     @r.start
     @r.originate('10.8.0.0/16', metric: 2)
