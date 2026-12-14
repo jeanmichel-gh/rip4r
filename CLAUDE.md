@@ -46,6 +46,13 @@ EIGRP and PIM-SM start.
   owner, 2026-12-14).
 - **A topic is a `claude/<topic>` branch, and its pull request's base
   is `develop-rip4r`**, never `master`. `gh pr create --base develop-rip4r`.
+- **A topic meets every rule a topic on `master` would** (the owner,
+  2026-12-14: "same testing and commit requirements as all the other
+  protocols, the only difference is that we commit / merge into a
+  development branch"): one commit per topic with its tests and
+  documents, the full suite and CI green before it merges, a fix with
+  a test that failed before it, `protocol-conventions.md` and its
+  interop stages. Only the merge target differs.
 - Update a topic branch by rebasing on `origin/develop-rip4r` and pushing
   with `--force-with-lease`. Never merge `develop-rip4r` into it.
 - Every merge is a merge commit. The repository allows nothing else.
