@@ -105,6 +105,22 @@ class Auth_Test < Test::Unit::TestCase
     RIP::Auth.by_key.delete(:later)
   end
 
+  # A length the codec works out must fit its field, or it raises; one
+  # given is sent as given (as ldp4r). Before, both wrapped: a digest of
+  # 300 octets went out with Auth Data Length 44.
+  def test_a_worked_out_length_that_does_not_fit_raises
+    long = RIP::Auth.new(type: :crypto, key_id: 1, digest: "\x11".b * 300)
+    e = assert_raise(ArgumentError) { long.encode }
+    assert_match(/auth data length 300 does not fit/, e.message)
+    given = RIP::Auth.new(type: :crypto, key_id: 1, digest: "\x11".b * 300, auth_data_length: 20)
+    assert_equal 20, RIP::Auth.new(given.encode).auth_data_length
+    big = RIP::Message.new(command: :response, auth: { type: :crypto, key_id: 1, digest: "\x11".b * 16 },
+                           entries: [{ prefix: '10.0.0.0/8', metric: 1 }] * 3300)
+    assert_match(/packet length 66024 does not fit/, assert_raise(ArgumentError) { big.encode }.message)
+    sent = RIP::Message.new(command: :response, auth: { type: :crypto, key_id: 1, packet_length: 9 }, entries: [])
+    assert_equal 9, sent.encode.byteslice(8, 2).unpack1('n')
+  end
+
   def test_refuses_what_is_not_authentication
     assert_raise(ArgumentError) { Auth.new("\x00\x02" + "\x00" * 18) }
     assert_raise(ArgumentError) { Auth.new("\xff\xff\x00\x02") }

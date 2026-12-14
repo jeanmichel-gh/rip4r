@@ -218,9 +218,13 @@ module RIP
         @trailer.start_with?(TRAILER) ? @trailer.byteslice(4..) : String.new
       end
 
+      # The entry's 20 octets. A length the codec works out must fit its
+      # field, or it raises; one given on purpose is sent as it is
+      # (RFC 4822 2.1: Packet Length is 16 bits, Auth Data Length 8).
       def entry(packet_length = nil)
-        [AFI, CRYPTO, @packet_length || packet_length || ALONE, @key_id, auth_data_length, @sequence,
-         @reserved[0], @reserved[1]].pack('nnnCCNNN').b
+        pl = @packet_length || Codec.int('worked out packet length', packet_length || ALONE, Codec::U16)
+        adl = @auth_data_length || Codec.int('worked out auth data length', digest.bytesize, Codec::U8)
+        [AFI, CRYPTO, pl, @key_id, adl, @sequence, @reserved[0], @reserved[1]].pack('nnnCCNNN').b
       end
 
       def encode
