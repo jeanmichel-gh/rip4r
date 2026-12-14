@@ -10,5 +10,5 @@ packet pane.
 The design is routescope's `docs/design/rip.md`, approved 2026-12-09.
 It is built to routescope's `docs/design/protocol-conventions.md`.
 
-RIP is built on the `develop` branch, merged into `master` when its
+RIP is built on the `develop-rip4r` branch, merged into `master` when its
 first version is done. `CLAUDE.md`, "Branches", says how.
