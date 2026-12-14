@@ -23,6 +23,7 @@
 require 'test/unit'
 require 'rip4r'
 require 'rip/daemon/core'
+require 'rip/kernel/memory'
 
 # The Core on a manual clock, its transport a list: what it sends, what
 # it keeps of each neighbor, its tables and its events.
@@ -179,6 +180,30 @@ class Core_Test < Test::Unit::TestCase
     assert_include messages, 'eth2 opened'
     s.run_until(10)
     assert_equal 2, wire.sent.count { _1[3].request? }, 'no more tries once open'
+  end
+
+  # With a kernel: learned routes go in at 120 and their state is on
+  # show.routes; what the kernel refuses is a kernel event; stop takes
+  # ours out.
+  def test_learned_routes_go_in_the_kernel
+    s = Runtime::Scheduler.new(Runtime::ManualClock.new)
+    k = Kernel::Memory.new
+    k.foreign('10.8.0.0/16', gateway: '10.0.12.9', metric: 120)
+    config = Daemon::Config.new('interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' } })
+    core = Daemon::Core.new(config: config, transport: Wire.new, scheduler: s, random: Random.new(1), kernel: k)
+    core.start
+    core.receive(Message.new(command: :response, entries: [{ prefix: '10.9.0.0/16', metric: 1 },
+                                                           { prefix: '10.8.0.0/16', metric: 1 }]).encode,
+                 interface: 'eth1', source: PEER)
+    rows = core.routes.to_h { [_1[:prefix], _1[:kernel]] }
+    assert_equal({ '10.0.12.0/24' => nil, '10.9.0.0/16' => :installed,
+                   '10.8.0.0/16' => 'another route to 10.8.0.0/16 with metric 120 is in the kernel' }, rows)
+    assert_equal [['10.8.0.0/16', 4], ['10.9.0.0/16', 189]], k.all.map { [_1.prefix, _1.protocol] }.sort
+    ev = core.events.since(0).find { _1.kind == :kernel }
+    assert_equal [:warn, '10.8.0.0/16'], [ev.level, ev.data[:prefix]]
+    assert_equal [true, 120, 189, 1], core.kernel.values_at(:install, :metric, :protocol, :installed)
+    core.stop
+    assert_equal [['10.8.0.0/16', 4]], k.all.map { [_1.prefix, _1.protocol] }
   end
 
   def test_counters_are_the_routers_and_the_daemons

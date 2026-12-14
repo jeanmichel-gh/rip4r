@@ -93,6 +93,20 @@ class Config_Test < Test::Unit::TestCase
     assert_match(/not a YAML mapping/, refused([1]))
   end
 
+  # ospfd's block; rip.md: rip4rd "refuses a protocol number another
+  # daemon uses".
+  def test_the_kernel_block
+    assert_equal({ install: true, metric: 120, protocol: 189, table: 254 }, config({}).kernel)
+    assert_equal({ install: false, metric: 100, protocol: 250, table: 10 },
+                 config('kernel' => { 'install' => false, 'metric' => 100, 'protocol' => 250, 'table' => 10 }).kernel)
+    assert_equal 'kernel protocol 188 is taken (ospf: FRR)', refused('kernel' => { 'protocol' => 188 })
+    assert_equal 'kernel protocol 89 is taken (ospfd)', refused('kernel' => { 'protocol' => 89 })
+    assert_equal 'kernel protocol 193 is taken (ldp: ldp4rd, FRR)', refused('kernel' => { 'protocol' => 193 })
+    assert_equal 'kernel protocol 4 is taken (static)', refused('kernel' => { 'protocol' => 4 })
+    assert_equal 'kernel protocol 256 is not 0 to 255', refused('kernel' => { 'protocol' => 256 })
+    assert_equal 'unknown key of kernel flush', refused('kernel' => { 'flush' => true })
+  end
+
   def test_load_reads_yaml_and_says_where_it_failed
     Dir.mktmpdir do |d|
       File.write("#{d}/ok.yml", "interfaces:\n  eth1:\n    address: 10.0.12.1/24\n")

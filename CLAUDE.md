@@ -112,6 +112,10 @@ rip/daemon/         rip4rd and rip4r-cli, split as bfd4r's daemon:
                     loopback.rb (an in-memory network for tests),
                     udp.rb (a socket per interface, port 520),
                     server.rb (the rip4rd program)
+rip/kernel/         rip4rd's routes in the kernel: netlink.rb (rtnetlink
+                    in Ruby, ospfv2's), writer.rb (only our own routes,
+                    as ospfd's Fib::Manager), memory.rb (a kernel for
+                    tests)
 rip/sim/            rip4r-sim
 exe/                the programs
 test/unit/          the unit tier: one test file per source file
@@ -122,7 +126,7 @@ test/functional/    the functional tier: Routers, faults and behaviours,
                     daemons' Cores over Loopback, the API on a socket,
                     in one process; test/run_functional.rb runs it
 test/interop/       the root tier: against FRR's ripd and ripngd, and
-                    rip4rd in namespaces on port 520;
+                    rip4rd in namespaces on port 520 and in the kernel;
                     test/run_interop.rb runs it
 test/support/       helpers for the tests
 test/fixtures/      captures of FRR's ripd and ripngd
@@ -238,6 +242,21 @@ From the design (`rip.md`, "The daemon"):
   ospfd's `fib/manager.rb` does.
 - A route's metric in the kernel is 120, FRR's RIP distance.
 
+Measured on Linux 7.0 with `ip route` (2026-12-14), which is why the
+writer does what it does (`rip/kernel/netlink.rb`):
+
+| Request | The kernel |
+| --- | --- |
+| An exclusive add where another protocol has the prefix at our metric | refuses it: `File exists` |
+| A replace there | overwrites the other protocol's route: so only a route we put there is replaced |
+| A delete naming protocol 189, where the route is another's | refuses it: `No such process` |
+| A delete naming no protocol | deletes another's route: so every delete names 189 |
+| Two routes to a prefix at different metrics | keeps both, and uses the lower |
+
+The file's `kernel` block (`install`, `metric`, `protocol`, `table`) is
+ospfd's; a protocol number iproute2, FRR or one of our daemons names is
+refused by name.
+
 ## Other daemons are for interop
 
 FRR's `ripd` and `ripngd` are what rip4r is tested against, in the wire
@@ -347,12 +366,12 @@ profile that allows only FRR's default paths, and the harness uses its
 own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
-`test/interop/daemon_test.rb` needs root but no FRR: three `rip4rd` in
-namespaces, on port 520, about 30 s. It runs on ospflab with the
-profile loaded, and alone:
+`test/interop/daemon_test.rb` and `kernel_test.rb` need root but no
+FRR: `rip4rd` in namespaces, on port 520 and with the kernel, about
+30 s each. They run on ospflab with the profile loaded, and alone:
 
 ```sh
-sudo env "PATH=$PATH" bundle exec ruby -I. test/interop/daemon_test.rb
+sudo env "PATH=$PATH" bundle exec ruby -I. test/interop/kernel_test.rb
 ```
 
 ## Rules for agents
@@ -435,7 +454,7 @@ pull request with its tests, into `develop-rip4r`.
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
-| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In six parts, below; 4a built, #8; 4b built, #9 |
+| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
@@ -449,17 +468,19 @@ VRFs (RFC 4364 section 7), and RIP on demand circuits (RFC 2091).
 
 ### Step 4, in parts
 
-Step 4 is large, so it goes in six pull requests into `develop-rip4r`,
-each with its tests, in this order:
+Step 4 is large, so it goes in seven pull requests into `develop-rip4r`,
+each with its tests, in this order. Links, 4d, was split from the
+kernel writer when 4c was built, to keep one topic a pull request.
 
 | Part | What | Status |
 | --- | --- | --- |
 | 4a | The daemon without sockets: the file, `Core`, events, the `Runner`, the API, the client, `rip4r-cli`, `Loopback` | Built, #8 |
 | 4b | UDP sockets per interface (`SO_BINDTODEVICE`, 224.0.0.9 joined), the `rip4rd` program | Built, #9 |
-| 4c | The kernel writer: netlink, protocol 189, metric 120, only its own routes, tested beside a static and an OSPF route | Not started |
-| 4d | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Not started |
-| 4e | `rip4r capture` | Not started |
-| 4f | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Not started |
+| 4c | The kernel writer: netlink, protocol 189, metric 120, only its own routes, tested beside a static and an OSPF route | Built, #10 |
+| 4d | Links: an interface that loses carrier or goes away, from netlink's link events, as ospfd's `LinkWatch` | Not started |
+| 4e | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Not started |
+| 4f | `rip4r capture` | Not started |
+| 4g | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Not started |
 
 ### Step 2, as built
 
@@ -549,7 +570,7 @@ or `test/functional/api_test.rb`.
   deletion, so the neighbors hear it go, and a whole-table request goes
   on every interface (3.9.1). The answers bring the routes back at
   once, since a route in deletion takes any lower metric.
-- `config.*`, rip.md's candidate and commit, is part 4d. `rip4rd`
+- `config.*`, rip.md's candidate and commit, is part 4e. `rip4rd`
   itself comes with the sockets, part 4b.
 
 ### Step 4b, as built
@@ -572,7 +593,7 @@ Each has a test in `test/unit/daemon/udp_test.rb`, `runner_test.rb`,
   containerlab adds a container's links after it starts. Once open, it
   asks its neighbors for their tables (3.9.1), as at start; the Router
   does so for any interface added after start.
-- A link that goes away later, or loses carrier, is part 4c's: netlink.
+- A link that goes away later, or loses carrier, is part 4d's: netlink.
 - A message that raises leaves the Runner's loop running: it is counted
   as `receive_errors` and logged. Before, the loop ended and every API
   call waited for ever.
@@ -581,6 +602,33 @@ Each has a test in `test/unit/daemon/udp_test.rb`, `runner_test.rb`,
   after; it is noted in #9.
 - `-p PORT` gives another UDP port, for a test without root; port 520
   needs root, and `SO_BINDTODEVICE` has needed none since Linux 5.7.
+
+### Step 4c, as built
+
+Each has a test in `test/unit/kernel/`, `test/unit/daemon/core_test.rb`
+or `test/interop/kernel_test.rb`.
+
+- `Kernel::Netlink` is ospfv2's `Fib::Netlink`, IPv4 with one next hop,
+  its clock given (the time guard). `Kernel::Writer` follows ospfd's
+  `Fib::Manager` from the Router's events: `:add` and `:change` put a
+  learned route in service in, `:down` takes it out, and `:gone` does
+  nothing more. A connected or redistributed route stays out.
+- A new RIP metric alone writes nothing: the kernel's metric is 120
+  whatever RIP's is. A new next hop is a replace of our own route.
+- A refused add, or a delete that did not happen, is tried every 5 s
+  and said once, as a `kernel` event; `show.routes` gives each route's
+  `kernel` state, `installed` or the refusal, and `show.kernel` the
+  writer's counts.
+- After a restart, routes of protocol 189 left in the kernel are kept
+  for the Router's timeout, 180 s or the file's: by then every neighbor
+  has sent its table. A route wanted again is replaced in place; the
+  others are deleted when the hold ends. ospfd holds until it has
+  converged; RIP has no such moment, so the timeout stands for it.
+- On TERM, every route of ours leaves the kernel, as FRR's ripd's do.
+- The root test runs two `rip4rd` in namespaces, with a static route at
+  our metric, an OSPF route at 110 and a route left by an earlier
+  rip4rd, about 30 s. A writer that replaced instead of adding fails it
+  and the unit tests both (checked by mutation).
 
 ### The develop-rip4r branch, as it goes
 
@@ -605,3 +653,7 @@ Each has a test in `test/unit/daemon/udp_test.rb`, `runner_test.rb`,
 - 2026-12-14: #8 merged (d568e5d), its push run green.
 - 2026-12-14: step 4b, UDP sockets and the `rip4rd` program, opened as
   #9 into `develop-rip4r`.
+- 2026-12-14: #9 merged (5852842), its push run green.
+- 2026-12-14: step 4c, the kernel writer, opened as #10 into
+  `develop-rip4r`; links split from it as part 4d, so step 4 has seven
+  parts.

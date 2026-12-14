@@ -23,12 +23,13 @@
 require 'rip/router'
 require 'rip/daemon/config'
 require 'rip/daemon/events'
+require 'rip/kernel/writer'
 
 module RIP
   module Daemon
     # rip4rd without sockets or threads: the part a test runs on a manual
     # clock, as bfd4r's and ldp4r's Core. The program wraps it with the
-    # event loop, the API, the sockets and, later, netlink.
+    # event loop, the API, the sockets and netlink.
     #
     # It runs the Router the file describes, decodes what arrives, keeps
     # what it heard of each neighbor, publishes the Router's route changes
@@ -64,7 +65,9 @@ module RIP
 
       attr_reader :config, :router, :events, :scheduler
 
-      def initialize(config:, transport:, scheduler:, random: Random.new, events: nil)
+      # kernel: a Kernel::Netlink, or Kernel::Memory in a test; nil puts
+      # nothing in the kernel.
+      def initialize(config:, transport:, scheduler:, random: Random.new, events: nil, kernel: nil)
         @config = config
         @transport = transport
         @scheduler = scheduler
@@ -73,6 +76,11 @@ module RIP
         @own = Hash.new(0)
         @by_interface = Hash.new { |h, k| h[k] = Hash.new(0) }
         @router = Router.new(scheduler: scheduler, random: random, **config.router_options)
+        @writer = kernel && Kernel::Writer.new(
+          backend: kernel, scheduler: scheduler, metric: config.kernel[:metric],
+          hold: config.timers.fetch(:timeout, Router::TIMERS[:timeout]),
+          say: ->(level, message, data) { @events.publish(:kernel, message, level: level, data: data) }
+        )
         @router.on_send { |s| send_out(s) }
         @router.on_event { |type, data| publish(type, data) }
         @waiting = {}
@@ -83,6 +91,7 @@ module RIP
       def now = @scheduler.now
 
       def start
+        @writer&.start
         @router.start
         @events.publish(:config, "rip4rd started: #{@config.interfaces.size} interface(s), " \
                                  "#{@config.redistribute.size} redistributed route(s)")
@@ -111,6 +120,11 @@ module RIP
         message
       end
 
+      # rip4rd stops: its routes leave the kernel.
+      def stop
+        @writer&.stop
+      end
+
       # clear.routes
       def clear_routes
         learned = @router.routes.count { !_1.local? && _1.usable? }
@@ -129,6 +143,7 @@ module RIP
             h[:expires_in] = [timer.due - now, 0].max.round(3)
           end
           h[:changed] = r.changed ? true : false
+          h[:kernel] = @writer.state(r.prefix) if @writer
           h
         end
       end
@@ -150,6 +165,11 @@ module RIP
         end + @waiting.map do |name, (o, error)|
           { name: name, address: o[:address], state: :waiting, error: error }
         end
+      end
+
+      # show.kernel: the writer's metric, protocol, counts and refusals.
+      def kernel
+        @writer ? @writer.to_hash.merge(install: true) : { install: false }
       end
 
       # show.configuration: the file, each secret masked.
@@ -211,6 +231,7 @@ module RIP
           finding(data)
         else
           route(type, data)
+          @writer&.event(type, data)
         end
       end
 

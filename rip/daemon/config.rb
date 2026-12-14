@@ -49,19 +49,37 @@ module RIP
     #     - prefix: 10.9.0.0/16
     #       metric: 2
     #       tag: 7
+    #   kernel:                      # learned routes in the kernel, as ospfd's
+    #     install: true
+    #     metric: 120                # FRR's RIP distance
+    #     protocol: 189              # rip in iproute2; another daemon's is refused
+    #     table: 254                 # main
     class Config
       class Error < StandardError; end
 
-      TOP = %w[socket interfaces timers halfway policy redistribute].freeze
+      TOP = %w[socket interfaces timers halfway policy redistribute kernel].freeze
       INTERFACE = %w[address cost send receive split_horizon password].freeze
       TIMERS = %w[update timeout garbage].freeze
       ROUTE = %w[prefix metric tag].freeze
+      KERNEL = { install: true, metric: 120, protocol: 189, table: 254 }.freeze
+      # Route protocol numbers that are not ours to take: the kernel's
+      # own, and those iproute2 (/usr/share/iproute2/rt_protos), FRR
+      # (/etc/iproute2/rt_protos.d/frr.conf) and our other daemons name
+      # (rip.md: rip4rd "refuses a protocol number another daemon uses").
+      TAKEN = {
+        0 => 'unspec', 1 => 'redirect', 2 => 'kernel', 3 => 'boot', 4 => 'static', 8 => 'gated', 9 => 'ra',
+        10 => 'mrt', 11 => 'zebra', 12 => 'bird', 13 => 'dnrouted', 14 => 'xorp', 15 => 'ntk', 16 => 'dhcp',
+        18 => 'keepalived', 42 => 'babel', 84 => 'ovn', 89 => 'ospfd', 99 => 'openr',
+        186 => 'bgp: bgp4rd, FRR', 187 => 'isis: isisd, FRR', 188 => 'ospf: FRR', 190 => 'ripng', 191 => 'nhrp',
+        192 => 'eigrp', 193 => 'ldp: ldp4rd, FRR', 194 => 'sharp', 195 => 'pbr', 196 => 'static: FRR',
+        197 => 'openfabric', 198 => 'srte'
+      }.freeze
       DEFAULT_SOCKET = '@rip4rd'
       # What show.configuration gives for a secret: rip4rd masks its
       # secrets itself, so none leaves its read API (rip.md).
       MASK = 'redacted'
 
-      attr_reader :socket, :interfaces, :timers, :halfway, :policy, :redistribute
+      attr_reader :socket, :interfaces, :timers, :halfway, :policy, :redistribute, :kernel
 
       def self.load(path)
         new(YAML.safe_load(File.read(path), filename: path) || {})
@@ -85,6 +103,7 @@ module RIP
         @halfway = boolean('halfway', h.fetch('halfway', true))
         @policy = choice('policy', h.fetch('policy', 'rfc'), Validation::POLICIES)
         @redistribute = Array(h['redistribute']).map { route(_1) }
+        @kernel = kernel_of(h['kernel'] || {})
       end
 
       # What Router.new takes, but the scheduler.
@@ -94,7 +113,7 @@ module RIP
 
       def to_hash
         { socket: @socket, interfaces: @interfaces, timers: @timers, halfway: @halfway, policy: @policy,
-          redistribute: @redistribute }
+          redistribute: @redistribute, kernel: @kernel }
       end
 
       # show.configuration: the file, each password masked.
@@ -138,6 +157,23 @@ module RIP
         rescue ArgumentError, TypeError
           raise Error, "timer #{k} #{v.inspect} is not a positive number of seconds"
         end
+      end
+
+      def kernel_of(h)
+        raise Error, 'kernel is a mapping' unless h.is_a?(Hash)
+
+        h = h.transform_keys(&:to_s)
+        refuse(h.keys - KERNEL.keys.map(&:to_s), 'key of kernel')
+        k = KERNEL.dup
+        k[:install] = boolean('kernel install', h['install']) if h.key?('install')
+        %w[metric protocol table].each { k[_1.to_sym] = whole("kernel #{_1}", h[_1]) if h.key?(_1) }
+        raise Error, "kernel metric #{k[:metric]} is not 0 to 4294967295" unless k[:metric].between?(0, 0xffff_ffff)
+        raise Error, "kernel table #{k[:table]} is not 1 to 4294967295" unless k[:table].between?(1, 0xffff_ffff)
+        unless k[:protocol].between?(0, 255) && !TAKEN.key?(k[:protocol])
+          why = TAKEN[k[:protocol]] ? "taken (#{TAKEN[k[:protocol]]})" : 'not 0 to 255'
+          raise Error, "kernel protocol #{k[:protocol]} is #{why}"
+        end
+        k
       end
 
       def route(r)

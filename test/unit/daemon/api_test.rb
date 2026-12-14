@@ -59,8 +59,8 @@ class Api_Test < Test::Unit::TestCase
   def test_api_info_for_routescopes_contract
     r = call('api.info')['result']
     assert_equal %w[api.info clear.routes events.subscribe events.unsubscribe show.configuration show.counters
-                    show.interfaces show.neighbors show.routes], r['methods']
-    assert_equal %w[route finding neighbor config overflow], r['event_kinds']
+                    show.interfaces show.kernel show.neighbors show.routes], r['methods']
+    assert_equal %w[route finding neighbor config kernel overflow], r['event_kinds']
     assert_equal [RIP::VERSION, 1], r.values_at('version', 'api')
     assert_kind_of Integer, r['event_seq']
   end
@@ -78,6 +78,10 @@ class Api_Test < Test::Unit::TestCase
     assert_equal [['10.0.12.2', 'eth1', 2]], call('show.neighbors')['result'].map { _1.values_at('address', 'interface', 'version') }
     assert_equal [], call('show.neighbors', 'interface' => 'eth2')['result']
     assert_equal [['eth1', 'password']], call('show.interfaces')['result'].map { _1.values_at('name', 'auth') }
+  end
+
+  def test_show_kernel_without_a_kernel
+    assert_equal({ 'install' => false }, call('show.kernel')['result'])
   end
 
   def test_show_configuration_masks_the_password
