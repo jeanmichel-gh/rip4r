@@ -1,0 +1,148 @@
+#--
+# Copyright 2026 Jean-Michel Esnault.
+# All rights reserved.
+# See LICENSE.txt for permissions.
+#
+#
+# This file is part of RIP4R.
+#
+# RIP4R is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# RIP4R is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with RIP4R.  If not, see <http://www.gnu.org/licenses/>.
+#++
+
+require 'test/unit'
+require 'rip4r'
+require 'rip/daemon/core'
+
+# The Core on a manual clock, its transport a list: what it sends, what
+# it keeps of each neighbor, its tables and its events.
+class Core_Test < Test::Unit::TestCase
+  include RIP
+
+  class Wire
+    attr_reader :sent
+
+    def initialize = @sent = []
+    def deliver(octets, interface:, to:, port:) = @sent << [interface, to, port, RIP::Message.new(octets)]
+  end
+
+  PEER = '10.0.12.2'
+
+  def setup
+    @s = Runtime::Scheduler.new(Runtime::ManualClock.new)
+    @wire = Wire.new
+    config = Daemon::Config.new(
+      'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' }, 'eth2' => { 'address' => '10.0.13.1/24', 'password' => 'secret' } },
+      'redistribute' => [{ 'prefix' => '10.8.0.0/16', 'metric' => 2, 'tag' => 7 }]
+    )
+    @core = Daemon::Core.new(config: config, transport: @wire, scheduler: @s, random: Random.new(1))
+    @core.start
+  end
+
+  def hear(entries = [{ prefix: '10.9.0.0/16', metric: 1 }], from: PEER, iface: 'eth1', **fields)
+    @core.receive(Message.new(command: :response, entries: entries, **fields).encode, interface: iface, source: from)
+    @s.run_due
+  end
+
+  def kinds = @core.events.since(0).map { [_1.kind, _1.peer] }
+
+  def test_it_sends_the_routers_messages_through_the_transport
+    requests = @wire.sent.select { _1[3].request? }
+    assert_equal [%w[eth1 224.0.0.9], %w[eth2 224.0.0.9]], requests.map { _1[0, 2] }
+    assert_equal [520], @wire.sent.map { _1[2] }.uniq
+    assert_equal 'secret', requests[1][3].auth.password
+  end
+
+  def test_the_file_makes_the_router
+    assert_equal [['10.0.12.0/24', :connected], ['10.0.13.0/24', :connected], ['10.8.0.0/16', :static]],
+                 @core.routes.map { _1.values_at(:prefix, :kind) }
+    assert_equal 7, @core.routes.last[:tag]
+  end
+
+  def test_show_routes_gives_the_timer_as_seconds_left
+    hear
+    @s.advance(30)
+    r = @core.routes.find { _1[:prefix] == '10.9.0.0/16' }
+    assert_equal({ prefix: '10.9.0.0/16', metric: 2, kind: :rip, next_hop: PEER, interface: 'eth1', from: PEER,
+                   changed: false, timer: :timeout, expires_in: 150.0 }, r)
+    @s.advance(160)
+    r = @core.routes.find { _1[:prefix] == '10.9.0.0/16' }
+    assert_equal [16, :garbage, 110.0], r.values_at(:metric, :timer, :expires_in)
+  end
+
+  def test_show_neighbors_counts_messages_and_findings
+    hear
+    @s.advance(4)
+    hear([{ prefix: '127.0.0.0/8', metric: 1 }, { prefix: '10.9.0.0/16', metric: 1 }])
+    hear([{ address: '10.9.0.0', metric: 1 }], version: 0)
+    @core.receive("\x02\x02".b, interface: 'eth1', source: PEER)
+    assert_equal [{ address: PEER, interface: 'eth1', version: 0, messages: 4, last_heard: 0.0,
+                    bad_messages: { version_zero: 1, too_short: 1 }, bad_entries: { bad_destination: 1 } }],
+                 @core.neighbors
+  end
+
+  def test_each_neighbor_is_kept_by_interface_and_address
+    hear
+    hear(from: '10.0.12.3')
+    hear(from: '10.0.13.2', iface: 'eth2', auth: { type: :password, password: 'secret' })
+    assert_equal [%w[eth1 10.0.12.2], %w[eth1 10.0.12.3], %w[eth2 10.0.13.2]],
+                 @core.neighbors.map { _1.values_at(:interface, :address) }
+  end
+
+  def test_an_unknown_interface_is_refused
+    assert_raise(ArgumentError) { @core.receive(Message.new(command: :response).encode, interface: 'eth9', source: PEER) }
+  end
+
+  def test_show_interfaces_with_their_counts
+    hear
+    i = @core.interfaces
+    assert_equal [{ name: 'eth1', address: '10.0.12.1/24', cost: 1, send: :rip2, receive: :both,
+                    split_horizon: :poisoned_reverse }, { auth: :password }],
+                 [i[0].except(:counters), i[1].slice(:auth)]
+    assert_equal 1, i[0][:counters][:received]
+    assert_operator i[0][:counters][:sent], :>=, 1
+  end
+
+  def test_events_for_routes_findings_and_neighbors
+    hear
+    hear([{ prefix: '10.7.0.0/16', metric: 17 }])
+    ev = @core.events.since(0)
+    route = ev.find { _1.kind == :route && _1.data[:prefix] == '10.9.0.0/16' }
+    assert_equal ['10.9.0.0/16 add, metric 2 via 10.0.12.2', PEER, :add], [route.message, route.peer, route.data[:event]]
+    finding = ev.find { _1.kind == :finding }
+    assert_equal [:warn, PEER, { finding: :bad_metric, action: :ignore_entry, entry: 0, interface: 'eth1' }],
+                 [finding.level, finding.peer, finding.data]
+    assert_equal 1, ev.count { _1.kind == :neighbor }
+    assert_include kinds, [:config, nil]
+  end
+
+  def test_clear_routes_drops_learned_routes_and_asks_again
+    hear
+    sent = @wire.sent.size
+    assert_equal({ dropped: 1 }, @core.clear_routes)
+    @s.run_due
+    assert_equal 16, @core.routes.find { _1[:prefix] == '10.9.0.0/16' }[:metric]
+    assert_equal 2, @wire.sent[sent..].count { _1[3].request? }
+    assert_match(/clear.routes: 1 learned route/, @core.events.since(0).last(3).map(&:message).join("\n"))
+  end
+
+  def test_show_configuration_is_masked
+    assert_equal 'redacted', @core.configuration[:interfaces]['eth2'][:password]
+  end
+
+  def test_counters_are_the_routers_and_the_daemons
+    hear
+    @core.receive("\x02".b, interface: 'eth1', source: PEER)
+    assert_equal [1, 1], @core.counters.values_at(:received, :too_short)
+  end
+end

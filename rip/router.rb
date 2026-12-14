@@ -268,14 +268,7 @@ module RIP
       return if @started
 
       @started = true
-      @interfaces.each_value do |iface|
-        next if iface.send == :none
-
-        version = iface.send == :rip1 ? 1 : 2
-        request = Message.new(command: :request, version: version, auth: auth_of(iface, version),
-                              entries: [{ afi: 0, metric: INFINITY }])
-        emit_send(iface, destination(iface), Message::PORT, request)
-      end
+      ask_tables
       schedule_update
       trigger if @routes.each_value.any?(&:changed)
     end
@@ -286,6 +279,15 @@ module RIP
     # (RIP::Behaviour's poison and storm).
     def send_table
       broadcast(routes)
+    end
+
+    # clear.routes: every learned route starts its deletion, so the
+    # neighbors hear it go, and every neighbor is asked for its table
+    # again (3.9.1). A route in deletion takes any lower metric, so the
+    # answers bring the routes back at once. Local routes stay.
+    def clear
+      @routes.each_value { |r| delete(r) unless r.local? }
+      ask_tables if @started
     end
 
     # What arrived on an interface. port is the UDP source port, source
@@ -310,6 +312,17 @@ module RIP
     end
 
     private
+
+    def ask_tables
+      @interfaces.each_value do |iface|
+        next if iface.send == :none
+
+        version = iface.send == :rip1 ? 1 : 2
+        request = Message.new(command: :request, version: version, auth: auth_of(iface, version),
+                              entries: [{ afi: 0, metric: INFINITY }])
+        emit_send(iface, destination(iface), Message::PORT, request)
+      end
+    end
 
     def emit(type, data)
       @listeners.each { |l| l.call(type, data) }

@@ -1,0 +1,199 @@
+#--
+# Copyright 2026 Jean-Michel Esnault.
+# All rights reserved.
+# See LICENSE.txt for permissions.
+#
+#
+# This file is part of RIP4R.
+#
+# RIP4R is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# RIP4R is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with RIP4R.  If not, see <http://www.gnu.org/licenses/>.
+#++
+
+require 'rip/router'
+require 'rip/daemon/config'
+require 'rip/daemon/events'
+
+module RIP
+  module Daemon
+    # rip4rd without sockets or threads: the part a test runs on a manual
+    # clock, as bfd4r's and ldp4r's Core. The program wraps it with the
+    # event loop, the API, the sockets and, later, netlink.
+    #
+    # It runs the Router the file describes, decodes what arrives, keeps
+    # what it heard of each neighbor, publishes the Router's route changes
+    # and findings, and hands what the Router sends to the transport, which
+    # answers deliver(octets, interface:, to:, port:).
+    #
+    #   core = Core.new(config: c, transport: t, scheduler: s)
+    #   core.start
+    #   core.receive(octets, interface: 'eth1', source: '10.0.12.2', port: 520)
+    class Core
+      # A neighbor: a router heard on an interface (rip.md, show.neighbors).
+      class Neighbor
+        attr_reader :address, :interface, :first_heard, :bad_messages, :bad_entries
+        attr_accessor :version, :last_heard, :messages
+
+        def initialize(address, interface, now)
+          @address = address
+          @interface = interface
+          @first_heard = now
+          @last_heard = now
+          @messages = 0
+          @bad_messages = Hash.new(0)
+          @bad_entries = Hash.new(0)
+        end
+      end
+
+      # A message too short to read: what the daemon counts it as. It is
+      # not a Validation finding, since there is no message to check.
+      TOO_SHORT = :too_short
+
+      attr_reader :config, :router, :events, :scheduler
+
+      def initialize(config:, transport:, scheduler:, random: Random.new, events: nil)
+        @config = config
+        @transport = transport
+        @scheduler = scheduler
+        @events = events || Events.new(clock: -> { scheduler.clock.wall })
+        @neighbors = {}
+        @own = Hash.new(0)
+        @by_interface = Hash.new { |h, k| h[k] = Hash.new(0) }
+        @router = Router.new(scheduler: scheduler, random: random, **config.router_options)
+        @router.on_send { |s| send_out(s) }
+        @router.on_event { |type, data| publish(type, data) }
+        config.interfaces.each { |name, o| @router.add_interface(name, **o) }
+        config.redistribute.each { |r| @router.originate(r[:prefix], metric: r[:metric], tag: r.fetch(:tag, 0)) }
+      end
+
+      def now = @scheduler.now
+
+      def start
+        @router.start
+        @events.publish(:config, "rip4rd started: #{@config.interfaces.size} interface(s), " \
+                                 "#{@config.redistribute.size} redistributed route(s)")
+      end
+
+      # Octets that came in on interface from source, port its UDP source
+      # port.
+      def receive(octets, interface:, source:, port: Message::PORT)
+        raise ArgumentError, "no interface #{interface}" unless @router.interfaces.key?(interface)
+
+        n = heard(interface, source)
+        @by_interface[interface][:received] += 1
+        message = begin
+          Message.new(octets)
+        rescue ArgumentError => e
+          n.bad_messages[TOO_SHORT] += 1
+          @own[TOO_SHORT] += 1
+          @events.publish(:finding, "#{TOO_SHORT} from #{source} on #{interface}: #{e.message}",
+                          level: :warn, peer: source,
+                          data: { finding: TOO_SHORT, action: :discard, interface: interface })
+          return nil
+        end
+        n.version = message.version
+        @router.receive(message, interface: interface, source: source, port: port)
+        message
+      end
+
+      # clear.routes
+      def clear_routes
+        learned = @router.routes.count { !_1.local? && _1.usable? }
+        @router.clear
+        @events.publish(:config, "clear.routes: #{learned} learned route(s) dropped, the neighbors asked again")
+        { dropped: learned }
+      end
+
+      # show.routes: each route, its timer as seconds left.
+      def routes
+        @router.routes.map do |r|
+          h = r.to_hash.except(:timeout, :garbage)
+          timer = r.garbage || r.timeout
+          if timer
+            h[:timer] = r.garbage ? :garbage : :timeout
+            h[:expires_in] = [timer.due - now, 0].max.round(3)
+          end
+          h[:changed] = r.changed ? true : false
+          h
+        end
+      end
+
+      # show.neighbors
+      def neighbors
+        @neighbors.values.map do |n|
+          { address: n.address, interface: n.interface, version: n.version, messages: n.messages,
+            last_heard: (now - n.last_heard).round(3), bad_messages: n.bad_messages.dup,
+            bad_entries: n.bad_entries.dup }
+        end
+      end
+
+      # show.interfaces
+      def interfaces
+        @router.interfaces.values.map do |i|
+          i.to_hash.merge(counters: @by_interface[i.name].dup)
+        end
+      end
+
+      # show.configuration: the file, each secret masked.
+      def configuration = @config.shown
+
+      # The Router's counters and the daemon's own.
+      def counters
+        @router.counters.dup.merge(@own)
+      end
+
+      private
+
+      def heard(interface, source)
+        n = @neighbors[[interface, source]]
+        if n.nil?
+          n = @neighbors[[interface, source]] = Neighbor.new(source, interface, now)
+          @events.publish(:neighbor, "#{source} heard on #{interface}", peer: source, data: { interface: interface })
+        end
+        n.last_heard = now
+        n.messages += 1
+        n
+      end
+
+      def send_out(send)
+        @by_interface[send.interface][:sent] += 1
+        @transport.deliver(send.message.encode, interface: send.interface, to: send.to, port: send.port)
+      end
+
+      def publish(type, data)
+        if type == :finding
+          finding(data)
+        else
+          route(type, data)
+        end
+      end
+
+      def finding(data)
+        f = data[:finding]
+        if (n = @neighbors[[data[:interface], data[:source]]])
+          (f.entry ? n.bad_entries : n.bad_messages)[f.name] += 1
+        end
+        @events.publish(:finding, "#{f.name} from #{data[:source]} on #{data[:interface]}: #{f.reason}",
+                        level: :warn, peer: data[:source],
+                        data: { finding: f.name, action: f.action, entry: f.entry, interface: data[:interface] }.compact)
+      end
+
+      def route(type, d)
+        level = %i[down gone].include?(type) ? :warn : :info
+        via = d[:next_hop] ? " via #{d[:next_hop]}" : ''
+        @events.publish(:route, "#{d[:prefix]} #{type}, metric #{d[:metric]}#{via}",
+                        level: level, peer: d[:from], data: d.except(:timeout, :garbage).merge(event: type))
+      end
+    end
+  end
+end

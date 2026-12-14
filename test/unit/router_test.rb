@@ -248,6 +248,29 @@ class Router_Test < Test::Unit::TestCase
     assert_equal 3, route('10.9.0.0/16')&.fetch(:metric), 'the withdrawn route\'s collection, due at 130, was cancelled'
   end
 
+  # clear.routes (rip.md, "The daemon"): every learned route starts its
+  # deletion, so the neighbors hear it go, and a request on every
+  # interface asks for the tables again (3.9.1). The answers bring the
+  # routes back at once, since a route in deletion takes any lower
+  # metric. Local routes stay as they are.
+  def test_clear_drops_learned_routes_and_asks_again
+    @r.start
+    @r.originate('10.8.0.0/16', metric: 2)
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    at(10)
+    sent = @sent.size
+    @r.clear
+    @s.run_due
+    assert_equal [16, :rip], route('10.9.0.0/16').values_at(:metric, :kind)
+    assert_equal [2, :static], route('10.8.0.0/16').values_at(:metric, :kind)
+    requests = @sent[sent..].map(&:last).select { _1.message.request? }
+    assert_equal %w[e1 e2], requests.map(&:interface)
+    assert requests.all? { _1.message.whole_table? }
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    assert_equal 2, route('10.9.0.0/16')[:metric]
+    assert_equal [[0.0, :add], [10.0, :down], [10.0, :add]], kinds('10.9.0.0/16')
+  end
+
   def test_a_withdrawn_static_route_is_sent_with_16_then_goes
     @r.start
     @r.originate('10.9.0.0/16', metric: 4, tag: 9)

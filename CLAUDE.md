@@ -103,15 +103,22 @@ rip/router.rb       RIP::Router: the table, input and output, timers
 rip/fault.rb        RIP::Fault: the catalog of crafted messages
 rip/behaviour.rb    RIP::Behaviour: neighbors that misbehave over time
 rip/runtime/        the clock and the scheduler, as bfd4r's
-rip/daemon/         rip4rd and rip4r-cli
+rip/logging.rb      RIP::Logging: a logger is a callable, as bfd4r's
+rip/daemon/         rip4rd and rip4r-cli, split as bfd4r's daemon:
+                    config.rb (the file), core.rb (the Router in octets,
+                    neighbors, show methods; no sockets or threads),
+                    events.rb, runner.rb (the one thread), api.rb (JSON
+                    lines on a Unix socket), client.rb, cli.rb,
+                    loopback.rb (an in-memory network for tests)
 rip/sim/            rip4r-sim
 exe/                the programs
 test/unit/          the unit tier: one test file per source file
                     test/run_unit.rb runs them in one Ruby,
                     test/run_alone.rb each in its own
 test/unit/docs/     tests that hold docs/ to the code
-test/functional/    the functional tier: Routers, faults and behaviours in
-                    one process; test/run_functional.rb runs it
+test/functional/    the functional tier: Routers, faults and behaviours,
+                    daemons' Cores over Loopback, the API on a socket,
+                    in one process; test/run_functional.rb runs it
 test/interop/       the interop tier: against FRR's ripd and ripngd, root;
                     test/run_interop.rb runs it
 test/support/       helpers for the tests
@@ -417,7 +424,7 @@ pull request with its tests, into `develop-rip4r`.
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
-| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | Not started |
+| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In six parts, below; 4a built, #8 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
@@ -428,6 +435,20 @@ pull request with its tests, into `develop-rip4r`.
 
 Later, each with its own design: RIP as a PE to CE protocol in bgp4rd's
 VRFs (RFC 4364 section 7), and RIP on demand circuits (RFC 2091).
+
+### Step 4, in parts
+
+Step 4 is large, so it goes in six pull requests into `develop-rip4r`,
+each with its tests, in this order:
+
+| Part | What | Status |
+| --- | --- | --- |
+| 4a | The daemon without sockets: the file, `Core`, events, the `Runner`, the API, the client, `rip4r-cli`, `Loopback` | Built, #8 |
+| 4b | UDP sockets per interface (`SO_BINDTODEVICE`, 224.0.0.9 joined), the `rip4rd` program | Not started |
+| 4c | The kernel writer: netlink, protocol 189, metric 120, only its own routes, tested beside a static and an OSPF route | Not started |
+| 4d | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Not started |
+| 4e | `rip4r capture` | Not started |
+| 4f | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Not started |
 
 ### Step 2, as built
 
@@ -488,6 +509,38 @@ Each has a test in `test/unit/fault_test.rb`, `behaviour_test.rb` or
 - It found a step 2 bug, fixed apart in #6: a withdrawn local route
   refused a learned one for the 120 s of its collection.
 
+### Step 4a, as built
+
+Each has a test in `test/unit/daemon/`, `test/functional/daemons_test.rb`
+or `test/functional/api_test.rb`.
+
+- The daemon is split as bfd4r's, since both run on a scheduler:
+  `Core` has no sockets or threads and runs on a manual clock;
+  `Runner` is the one thread that owns it; `Api` runs every call on that
+  thread. `events.rb`, `runner.rb`, `api.rb`, `client.rb`, `cli.rb` and
+  `logging.rb` are bfd4r's, with RIP's methods and kinds.
+- The file is YAML, and an unknown key is refused by name:
+  `socket`, `interfaces` (each `Router#add_interface`'s keywords),
+  `timers`, `halfway`, `policy` and `redistribute`.
+  `show.configuration` gives each password as `redacted`, as ldp4rd
+  does.
+- The API answers `api.info`, `show.routes` (one `prefix` or all,
+  each with its `timer` and `expires_in`), `show.neighbors` (a router
+  heard, by interface and address, with its messages and its findings
+  by name), `show.interfaces` (with sent and received counts),
+  `show.configuration`, `show.counters` and `clear.routes`, and streams
+  `events.subscribe`. The event kinds are `route`, `finding`,
+  `neighbor`, `config` and `overflow`, in bgp4r's shape with `peer`.
+- A message shorter than 4 octets is not a message, so no `Validation`
+  finding names it; the daemon counts it as `too_short` on its
+  neighbor and in `show.counters`.
+- `clear.routes` is `Router#clear`: every learned route starts its
+  deletion, so the neighbors hear it go, and a whole-table request goes
+  on every interface (3.9.1). The answers bring the routes back at
+  once, since a route in deletion takes any lower metric.
+- `config.*`, rip.md's candidate and commit, is part 4d. `rip4rd`
+  itself comes with the sockets, part 4b.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -506,3 +559,5 @@ Each has a test in `test/unit/fault_test.rb`, `behaviour_test.rb` or
   route refused a learned one for 120 s; fixed apart, as #6.
 - 2026-12-14: step 3, `Fault`, `Behaviour` and the functional tier,
   opened as #7 into `develop-rip4r`, after #6.
+- 2026-12-14: step 4 split in six parts; 4a, the daemon without
+  sockets, opened as #8 into `develop-rip4r`.
