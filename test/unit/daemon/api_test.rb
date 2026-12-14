@@ -58,8 +58,9 @@ class Api_Test < Test::Unit::TestCase
   # docs/design/api-contract.md).
   def test_api_info_for_routescopes_contract
     r = call('api.info')['result']
-    assert_equal %w[api.info clear.routes events.subscribe events.unsubscribe show.configuration show.counters
-                    show.interfaces show.kernel show.neighbors show.routes], r['methods']
+    assert_equal %w[api.info clear.routes config.changed config.commit config.compare config.discard config.history
+                    config.load config.replace config.rollback events.subscribe events.unsubscribe show.configuration
+                    show.counters show.interfaces show.kernel show.neighbors show.routes], r['methods']
     assert_equal %w[route finding neighbor config kernel overflow], r['event_kinds']
     assert_equal [RIP::VERSION, 1], r.values_at('version', 'api')
     assert_kind_of Integer, r['event_seq']
@@ -88,6 +89,25 @@ class Api_Test < Test::Unit::TestCase
     r = call('show.configuration')['result']
     assert_equal 'redacted', r['interfaces']['eth1']['password']
     assert_not_include JSON.generate(r), 'secret'
+  end
+
+  # The candidate through the API, as routescope's Config pane drives
+  # bgp4rd's: set lines out, edited, compared, checked and committed.
+  def test_config_methods
+    set = call('show.configuration', 'format' => 'set')['result']
+    assert_include set.lines, "set interfaces eth1 password redacted\n"
+    lines = set.lines.map(&:chomp) + ['set interfaces eth1 cost 2']
+    assert_equal({ 'errors' => [] }, call('config.replace', 'lines' => lines)['result'])
+    assert_equal true, call('config.changed')['result']
+    assert_equal ['set interfaces eth1 cost 2'], call('config.compare')['result']
+    assert_equal true, call('config.commit', 'check' => true)['result']['ok']
+    assert_equal ['set interfaces eth1 cost 2'], call('config.commit', 'comment' => 'cost')['result']['changes']
+    assert_equal ['cost'], call('config.history')['result'].map { _1['comment'] }
+    assert_equal({ 'rollback' => 1, 'changed' => true }, call('config.rollback', 'number' => 1)['result'])
+    assert_equal({ 'discarded' => true, 'changed' => false }, call('config.discard')['result'])
+    assert_equal({ 'errors' => ['line 1: "x" is not set or delete'] }, call('config.load', 'lines' => ['x'])['result'])
+    assert_equal 'rollback 5 does not exist: this rip4rd has 0 to 1', call('config.rollback', 'number' => 5)['error']
+    assert_not_include JSON.generate(call('config.history')), 'secret'
   end
 
   def test_clear_routes_and_counters

@@ -116,6 +116,19 @@ module RIP
           redistribute: @redistribute, kernel: @kernel }
       end
 
+      # The file as read, with String keys and the defaults rip4rd took:
+      # what config.* edits. Config.new(tree) is this Config again.
+      def tree
+        t = { 'socket' => @socket }
+        t['interfaces'] = @interfaces.to_h { |n, o| [n, o.to_h { [_1.to_s, _2.is_a?(Symbol) ? _2.to_s : _2] }] }
+        t['timers'] = @timers.to_h { [_1.to_s, _2] }
+        t['halfway'] = @halfway
+        t['policy'] = @policy.to_s
+        t['redistribute'] = @redistribute.map { |r| r.to_h { [_1.to_s, _2] } }
+        t['kernel'] = @kernel.to_h { [_1.to_s, _2] }
+        t
+      end
+
       # show.configuration: the file, each password masked.
       def shown
         to_hash.merge(interfaces: @interfaces.transform_values { _1.key?(:password) ? _1.merge(password: MASK) : _1 })
