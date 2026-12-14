@@ -226,6 +226,28 @@ class Router_Test < Test::Unit::TestCase
     assert_equal :connected, route('10.0.13.0/24')[:kind]
   end
 
+  # Once a local route is withdrawn, or its interface goes down, it is
+  # in deletion at metric 16 and no longer ours: a lower metric from
+  # another router replaces it (3.9.2), at once, not after the 120 s of
+  # garbage collection. Before, a learned route was refused until the
+  # local one was gone, so R waited 120 s for a path X offered.
+  def test_a_withdrawn_local_route_is_replaced_by_a_learned_one
+    @r.start
+    @r.originate('10.9.0.0/16', metric: 5)
+    @r.add_interface('e3', address: '10.0.14.1/24')
+    at(10)
+    @r.withdraw('10.9.0.0/16')
+    @r.interface_down('e3')
+    at(11)
+    hear([{ prefix: '10.9.0.0/16', metric: 2 }, { prefix: '10.0.14.0/24', metric: 1 }])
+    assert_equal({ prefix: '10.9.0.0/16', metric: 3, kind: :rip, next_hop: A, interface: 'e1', from: A,
+                   changed: true, timeout: 191.0 }, route('10.9.0.0/16'))
+    assert_equal [:rip, 2, A], route('10.0.14.0/24').values_at(:kind, :metric, :from)
+    assert_equal [[0.0, :add], [10.0, :down], [11.0, :add]], kinds('10.9.0.0/16')
+    at(150)
+    assert_equal 3, route('10.9.0.0/16')&.fetch(:metric), 'the withdrawn route\'s collection, due at 130, was cancelled'
+  end
+
   def test_a_withdrawn_static_route_is_sent_with_16_then_goes
     @r.start
     @r.originate('10.9.0.0/16', metric: 4, tag: 9)
