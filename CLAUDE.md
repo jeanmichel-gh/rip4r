@@ -41,9 +41,9 @@ EIGRP and PIM-SM start.
 - `master` holds what the other repositories may use: routescope's
   pins, vm-update, `:latest` images. `develop-rip4r` holds RIP while it is
   built. `develop-rip4r` was cut from `master`'s first commit.
-- **The long branch is named for its repository**, `develop-rip4r`, so
-  it is never taken for another protocol's: `develop-eigrp4r`,
-  `develop-pim4r` (the owner, 2026-12-14).
+- **The long branch has a name of its own**, `develop-rip4r`, so it is
+  never taken for another protocol's; eigrp4r's is `develop-eigrp` (the
+  owner, 2026-12-14).
 - **A topic is a `claude/<topic>` branch, and its pull request's base
   is `develop-rip4r`**, never `master`. `gh pr create --base develop-rip4r`.
 - Update a topic branch by rebasing on `origin/develop-rip4r` and pushing
