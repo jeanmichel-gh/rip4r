@@ -332,10 +332,11 @@ For RIP:
 - The wire test is routes learned and withdrawn both ways against
   FRR's `ripd`, RIP-2 with a Next Hop, RIP-1 across a classful
   boundary, a Request answered. The codec's half is built
-  (`test/interop/frr_codec_test.rb`, #4); the daemon's comes with
-  `rip.md`'s step 4.
+  (`test/interop/frr_codec_test.rb`, #4); the daemon's is
+  `test/interop/frr_wire_test.rb` (#15).
 - RIP claims mixed-vendor convergence, so one required test holds that
-  claim: rip4rd and FRR on one ring, one link fails, the routes move.
+  claim: rip4rd and FRR on one ring, one link fails, the routes move
+  (`test/interop/frr_ring_test.rb`, #15).
 - FRR's behaviour is the design's step 10, after the gate; it may be
   deferred or skipped.
 - `:strict` escalates only `too_many_entries`, the one rule whose
@@ -464,7 +465,7 @@ pull request with its tests, into `develop-rip4r`.
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
-| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14 |
+| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
@@ -490,7 +491,7 @@ kernel writer when 4c was built, to keep one topic a pull request.
 | 4d | Links: an interface that loses carrier or goes away, from netlink's link events, as ospfd's `LinkWatch` | Built, #11 |
 | 4e | `config.*`: a candidate, compare, commit and rollback, as bgp4rd's | Built, #13 |
 | 4f | `rip4r capture` | Built, #14 |
-| 4g | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Not started |
+| 4g | The wire check and the mixed-vendor convergence test with FRR's `ripd` | Built, #15 |
 
 ### Step 2, as built
 
@@ -731,6 +732,37 @@ Each has a test in `test/unit/capture/`, `test/unit/capture_test.rb` or
   there.
 - CI's root job installs tcpdump with FRR and iproute2.
 
+### Step 4g, as built
+
+`rip.md`'s two step 4 gates, in `test/interop/frr_wire_test.rb` and
+`frr_ring_test.rb`. They need FRR, so they omit on ospflab while
+`ripd`'s AppArmor profile is loaded, and run in CI's root job, on FRR
+10.5.1 on 2026-12-14.
+
+- `Rip4rdLab#frr` starts FRR's mgmtd, zebra and ripd in a lab's
+  namespace, as `frr_rip.rb` does, with its lines in configure mode;
+  `frr_route`, `vtysh` and `forward` go with it.
+- Wire, rip4rd against ripd: each learns the other's routes with their
+  metrics, into both kernels; FRR's next hop 10.0.12.3, a redistributed
+  kernel route, is the next hop in rip4rd's kernel, not FRR (4.4);
+  each withdraws at 16 well before a timeout could; over RIP-1 each
+  learns the other's natural network across a classful boundary; and a
+  whole table request is answered both ways, seen in a capture.
+- rip4rd sends no Next Hop of its own: it advertises 0.0.0.0, as 4.4
+  allows. FRR reading a Next Hop is the codec's test.
+- Measured on CI with FRR 10.5.1: ripd sends no summary of a subnet of
+  another classful network over RIP-1. Its log says "RIPv1 mask check,
+  172.20.1.0/24 considered for output" and nothing more, where 3.7 asks
+  for the network as a whole. So the test gives FRR a network at its
+  natural mask. rip4rd's summary, 172.16.5.0/24 sent as 172.16.0.0, FRR
+  learns.
+- Mixed vendor: rip4rd at A and C, FRR at B and D, on a ring. B-C fails
+  (C's end set down, so B loses carrier); A's route to C's network moves
+  from B to D, metric 3 to 4; the old next hop leaves A's kernel and
+  B's; A pings C over D, and `ip route get` says through D; the link
+  comes back and so does the path. The path moved in 1.3 s and 3.8 s on
+  CI's first two runs.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -768,3 +800,6 @@ Each has a test in `test/unit/capture/`, `test/unit/capture_test.rb` or
 - 2026-12-14: #13 merged (be845e4), its push run green.
 - 2026-12-14: step 4f, `rip4r capture`, opened as #14 into
   `develop-rip4r`.
+- 2026-12-14: #14 merged (1c37ada), its push run green.
+- 2026-12-14: step 4g, the wire check and the mixed-vendor test with
+  FRR's `ripd`, opened as #15 into `develop-rip4r`.

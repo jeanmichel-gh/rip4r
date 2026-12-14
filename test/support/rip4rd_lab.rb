@@ -24,7 +24,9 @@ require 'json'
 require 'rbconfig'
 require 'tmpdir'
 require 'fileutils'
+require 'open3'
 require 'rip/daemon/client'
+require_relative 'frr_rip'
 
 # rip4rd in network namespaces, as root, for the root tier's tests that
 # need no FRR: namespaces, veth links, a rip4rd in each from a file, its
@@ -36,17 +38,22 @@ require 'rip/daemon/client'
 #   lab.link('x', 'eth1', '10.0.12.1/24', 'y', 'eth1', '10.0.12.2/24')
 #   lab.rip4rd('x', 'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' } })
 #   lab.call('x', 'show.routes')
+#   lab.frr('f', ['router rip', 'network eth1'])    # FRR's ripd in f's namespace
 #   lab.stop
+#
+# FRR runs natively, its daemons under -N with the namespace's name, as
+# test/support/frr_rip.rb runs it.
 class Rip4rdLab
   ROOT = File.expand_path('../..', __dir__)
   # Lab timers: update, timeout, garbage.
   TIMERS = { 'update' => 5, 'timeout' => 15, 'garbage' => 10 }.freeze
 
-  # Omits the test without root, unless RIP4R_REQUIRE_FRR is set, as in
-  # CI: then it fails.
-  def self.need(test)
+  # Omits the test without root, or without FRR when frr is true, unless
+  # RIP4R_REQUIRE_FRR is set, as in CI: then it fails.
+  def self.need(test, frr: false)
     why = ('needs root for network namespaces and port 520' unless Process.uid.zero?) ||
-          ('needs iproute2' unless system('which ip > /dev/null'))
+          ('needs iproute2' unless system('which ip > /dev/null')) ||
+          (frr && FrrRip.available?.last)
     return unless why
 
     ENV['RIP4R_REQUIRE_FRR'] ? test.flunk("RIP4R_REQUIRE_FRR is set: #{why}") : test.omit(why)
@@ -57,6 +64,7 @@ class Rip4rdLab
     @dir = Dir.mktmpdir(prefix)
     @pids = {}
     @names = []
+    @frr = []
   end
 
   def ns(name) = "#{@prefix}-#{name}"
@@ -82,6 +90,53 @@ class Rip4rdLab
 
   # `ip ARGS` in name's namespace.
   def ip(name, args) = sh("ip -n #{ns(name)} #{args}")
+
+  # The namespace forwards IPv4, as a router in the middle must.
+  def forward(name) = sh("ip netns exec #{ns(name)} sysctl -qw net.ipv4.ip_forward=1")
+
+  # FRR's mgmtd, zebra and ripd in name's namespace, with the lines given
+  # in configure mode; waits until ripd lists each interface named by a
+  # `network IF` line.
+  def frr(name, lines)
+    inst = ns(name)
+    stop_frr(name) # what a run that failed left
+    run = "/var/run/frr/#{inst}"
+    etc = "/etc/frr/#{inst}"
+    FileUtils.mkdir_p([run, etc])
+    File.write(File.join(etc, 'zebra.conf'), "hostname #{name}\n")
+    log = File.join(@dir, "#{name}.ripd.log")
+    FileUtils.touch(log)
+    sh "chown -R frr:frr #{run} #{etc} #{@dir}"
+    @frr << name
+    [['mgmtd', nil], ['zebra', File.join(etc, 'zebra.conf')], ['ripd', nil]].each do |daemon, conf|
+      sh "ip netns exec #{inst} #{FrrRip::FRR}/#{daemon} -N #{inst} -d #{"-f #{conf} " if conf}-i #{run}/#{daemon}.pid"
+    end
+    configure(name, ["log file #{log} debugging", 'debug rip events', 'debug rip packet', *lines])
+    ifaces = lines.filter_map { _1[/\Anetwork ([a-z]\S*)\z/, 1] }
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+    until ifaces.all? { vtysh(name, 'show ip rip status').include?(_1) }
+      raise "#{name}'s ripd did not take its configuration\n#{vtysh(name, 'show running-config')}" \
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep 0.2
+    end
+  end
+
+  # Lines in configure mode, through vtysh.
+  def configure(name, lines)
+    out, err, st = Open3.capture3('vtysh', '-N', ns(name), '-c', 'configure', *lines.flat_map { ['-c', _1] })
+    raise "vtysh failed: #{out}#{err}" unless st.success?
+  end
+
+  def vtysh(name, cmd) = Open3.capture3('vtysh', '-N', ns(name), '-c', cmd).first
+
+  # zebra's RIP route to a prefix, as `show ip route PREFIX json` gives
+  # it, or nil.
+  def frr_route(name, prefix)
+    JSON.parse(vtysh(name, "show ip route #{prefix} json")).fetch(prefix, []).find { _1['protocol'] == 'rip' }
+  rescue JSON::ParserError
+    nil
+  end
 
   def rip4rd(name, file)
     path = File.join(@dir, "#{name}.yml")
@@ -121,16 +176,45 @@ class Rip4rdLab
   def socket(name) = File.join(@dir, "#{name}.sock")
   def log_path(name) = File.join(@dir, "#{name}.log")
   def log(name) = File.exist?(log_path(name)) ? File.read(log_path(name)) : ''
-  def logs = @pids.keys.union(@names).map { "#{_1}: #{log(_1)}" }.join("\n")
+  def logs
+    rip4rd = @pids.keys.union(@names - @frr).map { "#{_1}: #{log(_1)}" }
+    frr = @frr.map { |n| "#{n} (FRR):\n#{vtysh(n, 'show ip rip')}\n#{File.read(File.join(@dir, "#{n}.ripd.log")).lines.last(40).join}" }
+    (rip4rd + frr).join("\n")
+  end
 
   def stop
     @pids.keys.each { stop_rip4rd(_1) }
+    @frr.each { stop_frr(_1) }
     @names.each { system("ip netns del #{ns(_1)} 2> /dev/null") }
     FileUtils.rm_rf(@dir)
   end
 
   def sh(cmd)
     system(cmd, exception: true)
+  end
+
+  def stop_frr(name)
+    run = "/var/run/frr/#{ns(name)}"
+    pids = %w[ripd zebra mgmtd].filter_map do |d|
+      pid = File.read("#{run}/#{d}.pid").to_i
+      Process.kill('TERM', pid)
+      pid
+    rescue Errno::ENOENT, Errno::ESRCH
+      nil
+    end
+    # Gone before their namespace is deleted, at most 3 s.
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 3
+    pids.each do |pid|
+      loop do
+        Process.kill(0, pid)
+        break if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+        sleep 0.05
+      rescue Errno::ESRCH
+        break
+      end
+    end
+    FileUtils.rm_rf([run, "/etc/frr/#{ns(name)}"])
   end
 
   # In a test: waits for the block to be true, up to seconds; fails
