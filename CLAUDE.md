@@ -109,7 +109,8 @@ exe/                the programs
 test/unit/          the unit tier: one test file per source file
 test/unit/docs/     tests that hold docs/ to the code
 test/functional/    the functional tier: programs in one process
-test/interop/       the interop tier: against FRR's ripd and ripngd, root
+test/interop/       the interop tier: against FRR's ripd and ripngd, root;
+                    test/run_interop.rb runs it
 test/support/       helpers for the tests
 test/fixtures/      captures of FRR's ripd and ripngd
 docs/               building-objects.md, then daemon.md, sim.md,
@@ -117,6 +118,22 @@ docs/               building-objects.md, then daemon.md, sim.md,
 ```
 
 ## Conventions
+
+- **Every codec follows bgp4r's and ospfv2's practices, in code and in
+  tests** (the owner, 2026-12-14: "all parsing encoding (aka codec)
+  needs to follow bgp4r ospf4r etc ... practices for code, tests ( unit,
+  fonctional, interop ... )"). That is routescope's
+  `docs/design/protocol-conventions.md`: the codec built four ways,
+  each class with public `encode`, `parse`, `to_hash`, `to_s` and
+  `to_shex`, types through a registry with `Unknown` kept, the
+  `to_hash` catalog, the guide held by a test; `validation.rb` with
+  receive policies; the four test tiers, with the wire check against
+  FRR in `test/interop` while a feature is built; the file layout and
+  test style of bgp4r (`Name_Test < Test::Unit::TestCase`, one test
+  file per source file). Checked against step 1 on 2026-12-14: `parse`
+  was private and `RIP::Auth` picked its class with a `case`, both
+  fixed (#4), and there was no interop tier, added (#4). The
+  functional tier comes with step 3, when there is a program to run.
 
 - **Building and encoding are never validated, and that is a feature.**
   This library is for negative testing. It must put on the wire any
@@ -262,8 +279,20 @@ bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
 records them again: two FRR containers on a Docker network of their own,
 captured on its bridge. It needs Docker and `sudo tcpdump`.
 
-The interop tier comes with step 4. A case there omits without FRR
-unless `RIP4R_REQUIRE_FRR` is set; CI sets it.
+The interop tier runs against FRR's `ripd`, natively, in network
+namespaces, as root:
+
+```sh
+sudo env "PATH=$PATH" bundle exec rake interop
+```
+
+A case omits without root or FRR unless `RIP4R_REQUIRE_FRR` is set;
+CI's `interop (FRR)` job sets it. `test/support/frr_rip.rb` is the
+harness, after isis's `frr_lab.rb`, and `test/support/rip_peer.rb`
+holds our UDP port 520. Ubuntu confines `ripd` with an AppArmor
+profile that allows only FRR's default paths, and the harness uses its
+own; CI unloads the profile on its runner. On ospflab the profile is
+loaded, so the tier omits there unless the owner unloads it.
 
 ## Rules for agents
 
@@ -390,3 +419,6 @@ this. Each has a test in `test/unit/router_test.rb`.
 - 2026-12-14: `develop` renamed `develop-rip4r`, the owner's naming;
   GitHub moved its protection with it.
 - 2026-12-14: step 2, the Router, opened as #3 into `develop-rip4r`.
+- 2026-12-14: step 1's codec checked against bgp4r's and ospfv2's
+  practices, the owner's reminder; a public `parse`, the `Auth`
+  registry and the interop tier opened as #4.
