@@ -163,6 +163,12 @@ module RIP
         @sock.close unless @sock.closed?
       end
 
+      # Links changed: the interface map is read again before the next
+      # route.
+      def links_changed
+        @links = nil
+      end
+
       # The request a route makes, for a test: [type, flags, body].
       def message(op, route)
         case op

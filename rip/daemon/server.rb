@@ -26,6 +26,7 @@ require 'rip/daemon/config'
 require 'rip/daemon/runner'
 require 'rip/daemon/udp'
 require 'rip/daemon/api'
+require 'rip/daemon/link_watch'
 require 'rip/kernel/netlink'
 
 module RIP
@@ -91,6 +92,7 @@ module RIP
         logs = log_events(runner.core.events, logger)
         runner.start
         runner.on_loop(&:start)
+        links = LinkWatch.new { runner.push_links }.start
         logger.call(:info, "rip4rd #{RIP::VERSION} answers on #{api.shown_path}, UDP port #{port}, " \
                            "#{config.interfaces.size} interface(s) from the file")
         stop ? stop.pop : signals.read(1)
@@ -102,6 +104,7 @@ module RIP
         1
       ensure
         logs&.kill
+        links&.stop
         api&.stop
         runner&.stop
         udp&.close

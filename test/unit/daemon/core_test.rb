@@ -206,6 +206,93 @@ class Core_Test < Test::Unit::TestCase
     assert_equal [['10.8.0.0/16', 4]], k.all.map { [_1.prefix, _1.protocol] }
   end
 
+  # A transport whose links the test sets, as Udp reads them from the
+  # interfaces' flags.
+  class LinkWire < Wire
+    attr_reader :links, :released
+
+    def initialize
+      super
+      @links = Hash.new(:running)
+      @released = []
+    end
+
+    def link(name) = @links[name]
+    def open(_name, address:) = address && true
+    def release(name) = @released << name
+  end
+
+  def linked(kernel: nil)
+    @s = Runtime::Scheduler.new(Runtime::ManualClock.new)
+    @lw = LinkWire.new
+    yield @lw if block_given?
+    config = Daemon::Config.new('interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' },
+                                                  'eth2' => { 'address' => '10.0.13.1/24' } })
+    @core = Daemon::Core.new(config: config, transport: @lw, scheduler: @s, random: Random.new(1), kernel: kernel)
+    @core.start
+    @s.run_due
+  end
+
+  def states = @core.interfaces.to_h { [_1[:name], [_1[:state], _1[:error]]] }
+
+  def test_an_interface_without_carrier_waits_for_it
+    linked { _1.links['eth2'] = :no_carrier }
+    assert_equal({ 'eth1' => [:up, nil], 'eth2' => [:waiting, 'no carrier'] }, states)
+    assert_equal %w[eth1], @lw.sent.select { _1[3].request? }.map(&:first)
+    @lw.links['eth2'] = :running
+    @core.links_changed
+    assert_equal({ 'eth1' => [:up, nil], 'eth2' => [:up, nil] }, states)
+    assert_equal %w[eth1 eth2], @lw.sent.select { _1[3].request? }.map(&:first)
+  end
+
+  # Carrier lost: at once, not when the routes time out, the interface
+  # goes down, its routes leave the table's service and the kernel, and
+  # the other interface is told; carrier back, it comes up and asks.
+  def test_carrier_lost_takes_the_interface_down_at_once
+    k = Kernel::Memory.new
+    linked(kernel: k)
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    assert_equal ['10.9.0.0/16'], k.all.map(&:prefix)
+    sent = @lw.sent.size
+    @lw.links['eth1'] = :no_carrier
+    @core.links_changed
+    @s.run_due
+    assert_equal({ 'eth1' => [:waiting, 'no carrier'], 'eth2' => [:up, nil] }, states)
+    assert_equal [], k.all, 'out of the kernel at once'
+    assert_equal 1, k.links_told, 'the kernel writer reads the interfaces again'
+    assert_equal ['eth1'], @lw.released
+    @s.advance(5) # the triggered update's hold, from the update that told of 10.9.0.0/16 (3.10.1)
+    poison = @lw.sent[sent..].select { _1[0] == 'eth2' && _1[3].response? }.flat_map { _1[3].entries.map(&:to_hash) }
+    assert_include poison, { prefix: '10.9.0.0/16', metric: 16 }
+    assert_include poison, { prefix: '10.0.12.0/24', metric: 16 }
+    assert_include @core.events.since(0).map(&:message), 'eth1 down: no carrier'
+    @lw.links['eth1'] = :running
+    @core.links_changed
+    assert_equal({ 'eth1' => [:up, nil], 'eth2' => [:up, nil] }, states)
+    assert_equal 'eth1', @lw.sent.last(3).find { _1[3].request? }&.first
+  end
+
+  # Without a link event, the retry every second sees it too.
+  def test_the_retry_sees_a_link_come_back
+    linked { _1.links['eth2'] = :admin_down }
+    assert_equal [:waiting, 'administratively down'], states['eth2']
+    @lw.links['eth2'] = :running
+    @s.advance(1)
+    assert_equal [:up, nil], states['eth2']
+  end
+
+  def test_a_link_gone_then_made_again
+    linked
+    @lw.links['eth2'] = :gone
+    @core.links_changed
+    assert_equal [:waiting, 'not there'], states['eth2']
+    @s.advance(5)
+    assert_equal 1, @core.events.since(0).count { _1.message.start_with?('eth2 ') && _1.level == :warn }, 'said once'
+    @lw.links['eth2'] = :running
+    @core.links_changed
+    assert_equal [:up, nil], states['eth2']
+  end
+
   def test_counters_are_the_routers_and_the_daemons
     hear
     @core.receive("\x02".b, interface: 'eth1', source: PEER)

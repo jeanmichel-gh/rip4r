@@ -135,6 +135,20 @@ class Netlink_Test < Test::Unit::TestCase
     assert_equal [], @sock.sent
   end
 
+  # A link deleted and made again has another index: once told links
+  # changed, the next route names the new one (found by
+  # test/interop/links_test.rb, where the old index made the kernel
+  # answer "Network is unreachable").
+  def test_a_link_made_again_is_read_again
+    index = 7
+    nl = N.new(socket: @sock, links: -> { { 'eth1' => index } }, clock: Runtime::ManualClock.new)
+    nl.add(ROUTE)
+    index = 9
+    nl.links_changed
+    nl.add(ROUTE)
+    assert_equal [7, 9], @sock.sent.map { _1[-4..].unpack1('l') }
+  end
+
   # A dump keeps our protocol's routes in our table, read back whole.
   def test_dump_reads_ours_back
     other = N.new(protocol: 4, socket: FakeSocket.new, links: -> { { 'eth1' => 7 } }, clock: Runtime::ManualClock.new)

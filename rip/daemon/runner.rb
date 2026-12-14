@@ -67,6 +67,11 @@ module RIP
         @thread&.alive? || false
       end
 
+      # A link changed, from LinkWatch's thread, looked at on the loop.
+      def push_links
+        @queue.push([:links])
+      end
+
       # A packet from a socket thread, run on the loop.
       def push_packet(octets, interface:, source:, port:)
         @queue.push([:packet, octets, interface, source, port])
@@ -114,6 +119,8 @@ module RIP
             @core.count(:receive_errors)
             @logger&.call(:error, "message from #{source} on #{interface}: #{e.class}: #{e.message}")
           end
+        when :links
+          @core.links_changed
         when :call
           _, block, reply = job
           begin
