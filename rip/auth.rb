@@ -140,14 +140,17 @@ module RIP
         "Simple Text Authentication data: #{@password}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, PASSWORD)
         raise ArgumentError, "a password entry is #{Codec::ENTRY} octets" unless octets.bytesize == Codec::ENTRY
 
         @password = octets.byteslice(4, 16).sub(/\x00+\z/n, '')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[type password])
@@ -234,8 +237,8 @@ module RIP
           "SeqNo #{@sequence}, MBZ #{@reserved[0]}, MBZ #{@reserved[1]}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, CRYPTO)
         pl, @key_id, adl, @sequence, r1, r2 = octets.byteslice(4, 16).unpack('nCCNNN')
@@ -243,7 +246,10 @@ module RIP
         @trailer = octets.byteslice(Codec::ENTRY..)
         @packet_length = pl == ALONE ? nil : pl
         @auth_data_length = adl == digest.bytesize ? nil : adl
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[type key_id sequence digest trailer packet_length auth_data_length reserved])
@@ -277,15 +283,18 @@ module RIP
         "Authentication type #{@type}, #{Codec.hex(@value)}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, nil)
         raise ArgumentError, "an authentication entry is #{Codec::ENTRY} octets" unless octets.bytesize == Codec::ENTRY
 
         @type = octets.byteslice(2, 2).unpack1('n')
         @value = octets.byteslice(4, 16)
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[type value])

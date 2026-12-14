@@ -95,15 +95,18 @@ module RIP
         "#{"AFI #{@afi}, " unless @afi == AFI_INET}#{@address}, metric: #{@metric}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         @afi, z1 = octets.unpack('nn')
         @address = Codec.address_text(octets.byteslice(4, 4))
         z2, z3, @metric = octets.byteslice(8, 12).unpack('NNN')
         @must_be_zero = [z1, z2, z3]
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[afi address metric must_be_zero])
@@ -160,8 +163,8 @@ module RIP
                metric: @metric, nh: @next_hop == '0.0.0.0' ? 'self' : @next_hop)
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         @afi, @tag = octets.unpack('nn')
@@ -169,7 +172,10 @@ module RIP
         @mask = Codec.address_text(octets.byteslice(8, 4))
         @next_hop = Codec.address_text(octets.byteslice(12, 4))
         @metric = octets.byteslice(16, 4).unpack1('N')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[afi tag prefix address mask next_hop metric])
@@ -219,13 +225,16 @@ module RIP
         "#{prefix} (#{@metric})#{format(' tag 0x%04x', @tag) unless @tag.zero?}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         @address = Codec.address_text(octets.byteslice(0, 16))
         @tag, @length, @metric = octets.byteslice(16, 4).unpack('nCC')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[prefix tag metric])
@@ -266,15 +275,18 @@ module RIP
         "next hop #{@next_hop}"
       end
 
-      private
-
+      # Read the fields from wire octets, as the constructor does with a
+      # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         whole(octets)
         raise ArgumentError, 'a next hop entry has the metric 0xFF' unless octets.getbyte(19) == METRIC
 
         @next_hop = Codec.address_text(octets.byteslice(0, 16))
         @must_be_zero = octets.byteslice(16, 3).unpack('nC')
+        self
       end
+
+      private
 
       def assign(h)
         known!(h, %i[next_hop must_be_zero])
