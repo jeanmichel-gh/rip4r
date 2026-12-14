@@ -1,0 +1,322 @@
+# CLAUDE.md
+
+A guide for AI agents working on rip4r. Read it before changing
+anything.
+
+## What this is
+
+rip4r is a pure Ruby library to build, parse and check RIP: RIP-1 and
+RIP-2 (RFC 2453), their cryptographic authentication (RFC 4822) and
+RIPng (RFC 2080). It is for routing labs and protocol tests, as bgp4r
+scripts BGP peers and bfd4r BFD. Its runtime needs only Ruby and its
+default gems.
+
+Programs will be built on the library:
+
+| Program | What it is |
+| --- | --- |
+| `rip4rd` | a RIP router: learns routes, sends updates, times routes out, puts them in the kernel |
+| `rip4r-cli` | `rip4rd`'s client, over its socket |
+| `rip4r-sim` | an injector and fault source, over HTTP: crafted messages and misbehaving neighbors |
+| `rip4r capture` | RIP dissected for routescope's packet pane, one frame at a time |
+
+It is one of the owner's routing repositories, with bgp4r, ospfv2, isis,
+bfd4r, vtep4r, ldp4r and datalink-socket. routescope, the web console
+for their labs, will read `rip4rd`. Neither program knows routescope
+exists.
+
+The design is routescope's `docs/design/rip.md`, approved 2026-12-09.
+It is built to routescope's `docs/design/protocol-conventions.md`, the
+one way to build a protocol across the repositories, with its
+amendments 1 and 2. When this file does not say, do what those say,
+then what bfd4r and ldp4r do, then bgp4r and vtep4r.
+
+## Branches
+
+rip4r is the first repository built on a long-lived `develop` branch,
+an experiment (routescope `docs/design/develop-branch.md`, approved
+2026-12-14). The owner judges it after RIP's first version, before
+EIGRP and PIM-SM start.
+
+- `master` holds what the other repositories may use: routescope's
+  pins, vm-update, `:latest` images. `develop` holds RIP while it is
+  built. `develop` was cut from `master`'s first commit.
+- **A topic is a `claude/<topic>` branch, and its pull request's base
+  is `develop`**, never `master`. `gh pr create --base develop`.
+- Update a topic branch by rebasing on `origin/develop` and pushing
+  with `--force-with-lease`. Never merge `develop` into it.
+- Every merge is a merge commit. The repository allows nothing else.
+- CI runs on pull requests into either branch, and on pushes to both.
+  Both branches require its checks, refuse a force push and cannot be
+  deleted. No review is required.
+- **`develop` merges into `master`** after `rip.md`'s step 6, by one
+  pull request with a merge commit, listing the topics it carries.
+  `develop` stays for RIPng (step 9) and FRR's behaviour (step 10), and
+  merges again after them.
+- A fix needed on `master` before then goes back to `develop` by a pull
+  request from `master` into `develop`, with a merge commit. None is
+  expected.
+- routescope's integration (step 7) waits for the merge into `master`:
+  a routescope pin must be reachable from upstream `master`. An image
+  of `develop` on ospflab is a branch image, `rip4r:SHORTSHA`, from
+  `~/routescope/tools/vm-build rip4r develop --for PURPOSE`.
+
+### What to record, to judge the model
+
+Kept in "Where the work is going", below, as the work goes:
+
+- each merge into `develop`, its date and pull request;
+- any time `develop` went red after a topic merged green;
+- any merge from `master` into `develop`, and its conflicts;
+- any pull request opened against `master` by mistake;
+- at the merge into `master`: the days since the cut, its commits and
+  lines, and whether its review found anything the topics' reviews
+  had not.
+
+## Layout
+
+What is built so far is marked in "Where the work is going". The
+layout as the design has it:
+
+```
+rip4r.rb            the entry point: requires the whole library
+rip/version.rb      RIP::VERSION
+rip/codec.rb        RIP::Codec: the field helpers the codec classes share
+rip/message.rb      RIP::Message, RIP-1 and RIP-2 (RFC 2453 3.6, 4), and
+                    RIP::Message::Ng, RIPng (RFC 2080 2.1)
+rip/entry.rb        RIP::Entry: V1, V2, Ng and NgNextHop
+rip/auth.rb         RIP::Auth: Password (type 2), Crypto (type 3) with its
+                    trailer, Unknown
+rip/validation.rb   RIP::Validation: the receive rules, by finding
+rip/router.rb       RIP::Router: the table, input and output, timers
+rip/fault.rb        RIP::Fault: the catalog of crafted messages
+rip/behaviour.rb    RIP::Behaviour: neighbors that misbehave over time
+rip/runtime/        the clock and the scheduler, as bfd4r's
+rip/daemon/         rip4rd and rip4r-cli
+rip/sim/            rip4r-sim
+exe/                the programs
+test/unit/          the unit tier: one test file per source file
+test/unit/docs/     tests that hold docs/ to the code
+test/functional/    the functional tier: programs in one process
+test/interop/       the interop tier: against FRR's ripd and ripngd, root
+test/support/       helpers for the tests
+test/fixtures/      captures of FRR's ripd and ripngd
+docs/               building-objects.md, then daemon.md, sim.md,
+                    capture.md, fault-matrix.md
+```
+
+## Conventions
+
+- **Building and encoding are never validated, and that is a feature.**
+  This library is for negative testing. It must put on the wire any
+  command, version, AFI, metric, mask or authentication, so a real RIP
+  can be watched handling them. Never add a check to a constructor, to
+  `encode` or to `to_hash` that refuses something merely invalid.
+  - Validation lives in one place, `rip/validation.rb`, and runs only
+    on what was received. Each finding has its name, its section and
+    the action the RFC asks for.
+  - A constructor may refuse only what it cannot represent at all, such
+    as a metric above 2^32 - 1 or a password over 16 octets, since the
+    alternative is silently sending another value.
+- **Keep what you cannot read, and write it back.** An unknown command,
+  AFI or authentication type is kept with its octets. A length that
+  lies is kept as it came. `encode` gives back what arrived, byte for
+  byte.
+- **Every class is built four ways:** from field values, a hash, its
+  wire bytes or another instance. `encode` returns wire bytes,
+  `to_hash` a hash that round trips through `new`, `to_s` tcpdump's
+  form where it has one. `docs/building-objects.md` is the guide, and
+  a test runs it.
+  - **A String is always wire bytes.** A field that is a String goes in
+    a hash.
+  - **A constructor does not consume its String.** It reads with
+    `byteslice`, never `slice!`.
+- **Every codec class has an entry in `test/unit/to_hash_catalog.rb`.**
+  A test finds the classes in the code and fails on one without.
+- **Tests check round trips** against real captures where there is one.
+  One test file per source file, with the same name and `_test.rb`.
+- **Every Validation rule has a test named for it.** A test fails on a
+  rule without one.
+- **Runtime gems: none.** `json`, `socket`, `openssl` and `yaml` ship
+  with Ruby. A gem needs a reason in the pull request.
+- **One thread owns the protocol state.** Socket readers and the API
+  only hand work to it.
+- Do not redefine methods of standard library classes.
+- Do not mutate string literals. CI runs with
+  `--enable-frozen-string-literal`. An octet buffer is `String.new`,
+  which is binary, never `+''`.
+- Two space indent.
+- A new Ruby file starts with the GPL header of `rip/message.rb`, with
+  "This file is part of RIP4R". The license for now is GPL 3 or later,
+  until the owner reviews the licenses of all the repositories
+  together.
+
+## Time and execution
+
+As isis and bfd4r (routescope `docs/design/protocol-conventions.md`,
+part 8):
+
+- **Protocol code never reads the system clock and never sleeps.**
+  `RIP::Router` is told the time with each call and answers with what
+  to send, when, and the route changes; it keeps no thread, socket or
+  clock.
+- Time is seconds as a Float, on a monotonic clock.
+- Randomness is injected, so a test with a seed runs the same every
+  time. RIP needs it: the update timer's offset and the triggered
+  update's wait (RFC 2453 3.8, 3.10.1).
+- A time guard test scans `rip/` for `Time.now`,
+  `Process.clock_gettime` and `sleep`. Only `rip/runtime/clock.rb` may
+  read the system clock.
+
+## The kernel
+
+From the design (`rip.md`, "The daemon"):
+
+- rip4rd installs its routes with protocol 189 (`rip`), 190 for RIPng,
+  the numbers FRR names in `/etc/iproute2/rt_protos.d/frr.conf`.
+- It replaces or deletes a route only if the route carries its own
+  protocol number, refuses a protocol number another daemon uses, and
+  never overwrites another protocol's route to the same prefix, as
+  ospfd's `fib/manager.rb` does.
+- A route's metric in the kernel is 120, FRR's RIP distance.
+
+## Other daemons are for interop
+
+FRR's `ripd` and `ripngd` are what rip4r is tested against, in the wire
+tests, the mixed-vendor test and routescope's labs. They do not replace
+it. Released FRR only, never FRR built from master: the runner's Ubuntu
+package in CI, and `quay.io/frrouting/frr:10.7.1` on ospflab.
+
+## Interop in stages, and receive policies
+
+routescope's `docs/design/protocol-conventions.md`, amendments 1 and 2
+(approved 2026-12-08, routescope #519), hold in every protocol
+repository:
+
+- **Wire interop while a feature is built.** One small required test
+  in `test/interop`: each side originates the feature's information
+  where it supports it, and each reads the other's. For RIP: routes
+  learned and withdrawn both ways against FRR's `ripd`, RIP-2 with a
+  Next Hop, RIP-1 across a classful boundary, a Request answered
+  (`rip.md`'s step 4).
+- **Correctness from our own tests**: the catalog, the test tiers, our
+  own router in namespaces. FRR is not the reference.
+- **The required gate.** Every interop test already in CI stays. RIP
+  claims mixed-vendor convergence, so one required test holds that
+  claim: rip4rd and FRR on one ring, one link fails, the routes move.
+- **FRR's behaviour last.** FRR as the router under test, and the
+  fault matrix's FRR column, run as the design's step 10, after the
+  gate; it may be deferred or skipped. Our own receiver's column is
+  required. What this finds in FRR is recorded, not chased.
+- **What ran is recorded**: each CI job prints the version of native
+  FRR, and the digest of each FRR image it pulls. Images stay named by
+  tag.
+- **Receive policies** keep decoding, a finding's disposition and
+  permission to change state apart. `:rfc` and `:lenient` change
+  protocol state the same way; `:lenient` only logs and captures more.
+  `:strict` escalates a finding only where its rule allows a choice:
+  for RIP, only `too_many_entries`.
+
+## Running tests
+
+```sh
+bundle exec ruby test/run_unit.rb
+bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+```
+
+The interop tier comes with step 4. A case there omits without FRR
+unless `RIP4R_REQUIRE_FRR` is set; CI sets it.
+
+## Rules for agents
+
+- Work on a branch named `claude/<short-topic>`, **into `develop`**
+  ("Branches", above). Never push to `master` or `develop`.
+- Do not stack a pull request on another one's branch.
+- One topic per pull request. Small diffs.
+- Run the full unit suite before opening a pull request. All tests
+  must pass.
+- New behaviour needs a test. A fix needs a test that failed before it.
+  **Check that the proof proved something:** break the code on
+  purpose and see the test fail. Commit before you break it.
+- Nothing is merged without the owner's explicit word.
+- Larger work starts with a design in routescope's `docs/design/`,
+  approved by the owner before any code.
+- Cite the RFC section in a comment when you write wire format logic.
+  Open the RFC and check the section against its text. Never cite from
+  memory. The RFCs are in routescope's `specs/rfc/`.
+- Measure rather than recall: what a router sends, what tcpdump prints.
+- Work out what the code was built to do before concluding it is
+  wrong. Say "I do not know why this is like this" until you know.
+- Do not delete or weaken a test to make a change pass.
+- If you find a bug you are not fixing, list it in the pull request.
+- Keep this file true in the pull request that makes it false.
+- Nothing about routescope's cloud plans goes in this repository: not
+  its documents, this file, branches, commits or pull requests. It is
+  public.
+- Write in plain, short sentences: code comments, documents, pull
+  requests.
+
+## Sharing ospflab with other sessions
+
+Many sessions work on ospflab at once, each on its own topic. These
+rules keep one from undoing another's work: rebuilding an image under a
+lab, stopping a gate halfway, editing a lab's files. The reasons are in
+routescope's `docs/design/shared-vm.md` (approved 2026-11-22).
+
+1. **An image tagged `:latest` is master.** `~/routescope/tools/vm-update.sh`
+   builds it from master. To run a branch or a commit, `develop`
+   included, build it under its own tag, `NAME:SHORTSHA`, with
+   `~/routescope/tools/vm-build REPO REF --for PURPOSE`, and remove it with
+   `--rm` when its runs are done (routescope `docs/vm-build.md`). Never
+   build `NAME:latest` from a branch.
+2. **The checkouts in `~` stay on main or master.** vm-update pulls them.
+   Branch work happens in worktrees, never in `~/REPO`.
+3. **Do not edit `~/labs`.** To run a lab on another image or with other
+   files, `routescope-labs fork LAB NAME` copies it to `~/labs/local/NAME`
+   under a lab name of its own, so its containers do not collide with the
+   original's. Edit the copy, and `routescope-labs retire NAME` when done.
+4. **Take the VM's lock around what disturbs others**,
+   `~/routescope/tools/vm-lock` (routescope `docs/vm-lock.md`):
+   - `exclusive` to restart Docker or routescope, or to stop or redeploy
+     a lab you did not start. vm-update takes it itself.
+   - `shared` for a gate or a scenario run.
+
+   Run it as the VM's user, with `sudo` inside the command. It waits up
+   to 15 minutes; when it gives up (exit 75), ask the user before trying
+   again.
+5. **A gate's containers have the names of routescope's copy of its
+   lab**, `clab-LAB-NODE`. Until the gates run under a name of their own,
+   stop routescope's copy through routescope before a gate, and start it
+   again after, both under the lock.
+6. **A lab run outside routescope** (one only on a branch, deployed by
+   hand) is named in `~/vm-changes.md`, with the folder it came from.
+7. **Each entry in `~/vm-changes.md` names the session** that made it.
+
+On ospflab, the AppArmor profiles of some FRR daemons are loaded. Any
+AppArmor change needs the owner's word; run FRR from its image there.
+
+## Where the work is going
+
+The steps are in routescope's `docs/design/rip.md`, "Work". Each is a
+pull request with its tests, into `develop`.
+
+| Step | Status |
+| --- | --- |
+| 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Not started |
+| 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Not started |
+| 3. `Fault` and `Behaviour`, the functional tier | Not started |
+| 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | Not started |
+| 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
+| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
+| `develop` into `master` | After step 6 |
+| 7. routescope: the integration, then its views | Waits for the merge into `master` |
+| 8. rip-lab and rip-frr | Not started |
+| 9. RIPng: the daemon, next hops, MTU, `ripngd` both ways | Not started |
+| 10. FRR's behaviour: its column of the fault matrix | Last; may be deferred or skipped |
+
+Later, each with its own design: RIP as a PE to CE protocol in bgp4rd's
+VRFs (RFC 4364 section 7), and RIP on demand circuits (RFC 2091).
+
+### The develop branch, as it goes
+
+- 2026-12-14: `develop` cut from `master`'s first commit.
