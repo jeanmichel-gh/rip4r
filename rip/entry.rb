@@ -21,6 +21,7 @@
 #++
 
 require 'rip/codec'
+require 'rip/capture/field'
 
 module RIP
   # A route entry, 20 octets (RFC 2453 3.6, 4; RFC 2080 2.1). The kind is
@@ -58,6 +59,20 @@ module RIP
       h = own_hash
       h[:extra] = extra unless extra.empty?
       h
+    end
+
+    # The entry's fields for the packet pane, from off octets into the
+    # frame (RIP::Capture).
+    def to_capture(off = 0)
+      o = encode
+      kids = capture_fields(o.byteslice(0, Codec::ENTRY), off)
+      kids << Capture.field('extra', off + Codec::ENTRY, extra.bytesize, Capture.hex(extra)) unless extra.empty?
+      Capture.field(self.class::CAPTURE_NAME, off, o.bytesize, nil, to_s, children: kids)
+    end
+
+    # A metric as the pane shows it.
+    def self.metric_text(value)
+      value == 16 ? '16 infinity' : value.to_s
     end
 
     def to_shex
@@ -100,7 +115,16 @@ module RIP
     #   V1.new(address: '10.1.0.0', metric: 1)
     #   V1.new(address: '10.1.0.0', metric: 1, must_be_zero: [0, 0xffffff00, 0])  # wrong on purpose
     class V1 < Entry
+      CAPTURE_NAME = 'RIP-1 entry'
       attr_reader :afi, :address, :metric, :must_be_zero
+
+      private def capture_fields(o, off)
+        Capture.numbers(o, off, [['address family', 2, ->(v) { v == AFI_INET ? '2 IPv4' : v.to_s }],
+                                 ['must be zero', 2]]) +
+          [Capture.address('address', o, 4, 4, off)] +
+          Capture.numbers(o.byteslice(8, 12), off + 8,
+                          [['must be zero', 4], ['must be zero', 4], ['metric', 4, Entry.method(:metric_text)]])
+      end
 
       private def own_encode
         z1, z2, z3 = @must_be_zero
@@ -153,7 +177,19 @@ module RIP
     #   V2.new(prefix: '10.1.0.0/16', metric: 2, tag: 7, next_hop: '10.0.0.3')
     #   V2.new(address: '10.1.0.0', mask: '255.0.255.0', metric: 2)   # wrong on purpose
     class V2 < Entry
+      CAPTURE_NAME = 'RIP-2 entry'
       attr_reader :afi, :tag, :address, :mask, :next_hop, :metric
+
+      private def capture_fields(o, off)
+        Capture.numbers(o, off, [['address family', 2, ->(v) { v == AFI_INET ? '2 IPv4' : v.to_s }],
+                                 ['route tag', 2, ->(v) { format('0x%04x', v) }]]) +
+          [Capture.address('address', o, 4, 4, off),
+           Capture.field('subnet mask', off + 8, 4, Capture.hex(o.byteslice(8, 4)),
+                         "#{@mask}#{" (/#{length})" if length}"),
+           Capture.field('next hop', off + 12, 4, Capture.hex(o.byteslice(12, 4)),
+                         @next_hop == '0.0.0.0' ? '0.0.0.0 (the sender)' : @next_hop)] +
+          Capture.numbers(o.byteslice(16, 4), off + 16, [['metric', 4, Entry.method(:metric_text)]])
+      end
 
       # The prefix length, or nil when the mask is not contiguous.
       def length
@@ -227,7 +263,14 @@ module RIP
     #   Ng.new(prefix: '2001:db8::/48', metric: 1)
     #   Ng.new(prefix: '2001:db8::/200', metric: 1)   # wrong on purpose
     class Ng < Entry
+      CAPTURE_NAME = 'RIPng entry'
       attr_reader :address, :tag, :length, :metric
+
+      private def capture_fields(o, off)
+        [Capture.address('prefix', o, 0, 16, off)] +
+          Capture.numbers(o.byteslice(16, 4), off + 16, [['route tag', 2, ->(v) { format('0x%04x', v) }],
+                                                         ['prefix length', 1], ['metric', 1, Entry.method(:metric_text)]])
+      end
 
       def prefix
         "#{@address}/#{@length}"
@@ -278,6 +321,13 @@ module RIP
     #   NgNextHop.new(next_hop: 'fe80::1')
     class NgNextHop < Entry
       METRIC = 0xff
+      CAPTURE_NAME = 'RIPng next hop'
+
+      private def capture_fields(o, off)
+        [Capture.address('next hop', o, 0, 16, off)] +
+          Capture.numbers(o.byteslice(16, 4), off + 16, [['must be zero', 2], ['must be zero', 1],
+                                                         ['metric', 1, '255 next hop']])
+      end
 
       attr_reader :next_hop, :must_be_zero
 

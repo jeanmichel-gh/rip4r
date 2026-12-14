@@ -21,6 +21,7 @@
 #++
 
 require 'rip/codec'
+require 'rip/capture/field'
 
 module RIP
   # The authentication entry of RIP-2: the first entry of a message, with
@@ -171,6 +172,14 @@ module RIP
     class Password < Base
       attr_reader :password
 
+      # The entry's fields, from its 20 octets as the message wrote them.
+      def capture_entry(o, off)
+        kids = Capture.numbers(o, off, [['address family', 2, '0xffff authentication'],
+                                        ['authentication type', 2, '2 simple password']])
+        kids << Capture.field('password', off + 4, 16, Capture.hex(o.byteslice(4, 16)), @password)
+        Capture.field('Authentication', off, Codec::ENTRY, nil, to_s, children: kids)
+      end
+
       def type
         :password
       end
@@ -226,6 +235,19 @@ module RIP
       ALONE = Codec::HEADER + Codec::ENTRY
 
       attr_reader :key_id, :sequence, :reserved, :trailer
+
+      def capture_entry(o, off)
+        kids = Capture.numbers(o, off, [['address family', 2, '0xffff authentication'],
+                                        ['authentication type', 2, '3 keyed message digest'],
+                                        ['packet length', 2], ['key ID', 1], ['auth data length', 1],
+                                        ['sequence number', 4], ['must be zero', 4], ['must be zero', 4]])
+        # to_s is the entry alone's; in a message the wire's Packet Length
+        # counts the entries too, so the summary reads the octets.
+        pl, key, adl, seq, z1, z2 = o.byteslice(4, 16).unpack('nCCNNN')
+        Capture.field('Authentication', off, Codec::ENTRY, nil,
+                      "Auth header: Packet Len #{pl}, Key-ID #{key}, Auth Data Len #{adl}, SeqNo #{seq}, MBZ #{z1}, MBZ #{z2}",
+                      children: kids)
+      end
 
       def type
         :crypto
@@ -330,6 +352,12 @@ module RIP
     # Any other authentication type: its 16 octets kept, and sent back.
     class Unknown < Base
       attr_reader :type, :value
+
+      def capture_entry(o, off)
+        kids = Capture.numbers(o, off, [['address family', 2, '0xffff authentication'], ['authentication type', 2]])
+        kids << Capture.field('authentication data', off + 4, 16, Capture.hex(o.byteslice(4, 16)))
+        Capture.field('Authentication', off, Codec::ENTRY, nil, to_s, children: kids)
+      end
 
       private def own_encode
         [AFI, @type].pack('nn').b << @value
