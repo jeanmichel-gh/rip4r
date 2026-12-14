@@ -91,12 +91,30 @@ module RIP
     class Base
       def initialize(arg = nil, **fields)
         case arg
-        when nil then assign(fields)
-        when Hash then assign(arg)
+        when nil then assign(take_extra(fields))
+        when Hash then assign(take_extra(arg))
         when String then parse(Codec.binary(arg))
         when self.class then parse(arg.encode)
         else raise ArgumentError, "invalid argument, #{arg.inspect}"
         end
+      end
+
+      # Octets past the 20, kept when the entry is read alone or built
+      # with extra:, and written back (as ldp4r: an object read alone
+      # keeps every octet it is given). Crypto keeps every octet after
+      # its 20 as its trailer instead.
+      def extra
+        @extra || String.new
+      end
+
+      def encode
+        own_encode << extra
+      end
+
+      def to_hash
+        h = own_hash
+        h[:extra] = extra unless extra.empty?
+        h
       end
 
       # The 20 octets of the entry. packet_length matters to Crypto alone.
@@ -104,9 +122,10 @@ module RIP
         encode.byteslice(0, Codec::ENTRY)
       end
 
-      # The octets after the entries: Crypto's trailer, else none.
+      # The octets after the entries: Crypto's trailer, else the extra
+      # octets, so a message writes them back too.
       def trailer
-        String.new
+        extra
       end
 
       def to_shex
@@ -129,6 +148,15 @@ module RIP
         raise ArgumentError, "unknown #{self.class.name} field #{unknown.join(', ')}" unless unknown.empty?
       end
 
+      def take_extra(h)
+        @extra = Codec.binary(h[:extra]) if h.key?(:extra)
+        h.except(:extra)
+      end
+
+      def keep_extra(octets)
+        @extra = octets.byteslice(Codec::ENTRY..) if octets.bytesize > Codec::ENTRY
+      end
+
       def head(octets, type)
         raise ArgumentError, "an authentication entry is #{Codec::ENTRY} octets, got #{octets.bytesize}" \
           if octets.bytesize < Codec::ENTRY
@@ -147,11 +175,11 @@ module RIP
         :password
       end
 
-      def encode
+      private def own_encode
         [AFI, PASSWORD].pack('nn').b << @password.ljust(16, "\x00".b)
       end
 
-      def to_hash
+      private def own_hash
         { type: :password, password: @password }
       end
 
@@ -164,7 +192,7 @@ module RIP
       # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, PASSWORD)
-        raise ArgumentError, "a password entry is #{Codec::ENTRY} octets" unless octets.bytesize == Codec::ENTRY
+        keep_extra(octets)
 
         @password = octets.byteslice(4, 16).sub(/\x00+\z/n, '')
         self
@@ -234,6 +262,10 @@ module RIP
       # The same entry inside a message whose entries end at
       # packet_length: the Packet Length is left out when it is that one,
       # and kept otherwise, 24 included.
+      def extra
+        String.new
+      end
+
       def computed(packet_length)
         read = @packet_length || ALONE
         h = to_hash.except(:packet_length)
@@ -275,6 +307,10 @@ module RIP
 
       private
 
+      def take_extra(h)
+        h
+      end
+
       def assign(h)
         known!(h, %i[type key_id sequence digest trailer packet_length auth_data_length reserved])
         raise ArgumentError, 'give digest or trailer, not both' if h.key?(:digest) && h.key?(:trailer)
@@ -295,11 +331,11 @@ module RIP
     class Unknown < Base
       attr_reader :type, :value
 
-      def encode
+      private def own_encode
         [AFI, @type].pack('nn').b << @value
       end
 
-      def to_hash
+      private def own_hash
         { type: @type, value: @value }
       end
 
@@ -311,7 +347,7 @@ module RIP
       # String, and answer self (routescope protocol-conventions.md, part 1).
       def parse(octets)
         head(octets, nil)
-        raise ArgumentError, "an authentication entry is #{Codec::ENTRY} octets" unless octets.bytesize == Codec::ENTRY
+        keep_extra(octets)
 
         @type = octets.byteslice(2, 2).unpack1('n')
         @value = octets.byteslice(4, 16)

@@ -121,6 +121,21 @@ class Auth_Test < Test::Unit::TestCase
     assert_equal 9, sent.encode.byteslice(8, 2).unpack1('n')
   end
 
+  # Read alone, a password or unknown entry keeps the octets past its
+  # 20 and writes them back; in a message they follow the entries, where
+  # type 3's trailer goes.
+  def test_an_auth_entry_read_alone_keeps_the_octets_past_its_20
+    [RIP::Auth.new(type: :password, password: 'pw'), RIP::Auth.new(type: 9)].each do |a|
+      more = a.encode + "\xab".b
+      alone = RIP::Auth.new(more)
+      assert_equal [more, "\xab".b], [alone.encode, alone.to_hash[:extra]], a.class.name
+    end
+    m = RIP::Message.new(command: :response, auth: { type: :password, password: 'pw', extra: "\xab".b },
+                         entries: [{ prefix: '10.0.0.0/8', metric: 1 }])
+    assert_equal "\xab".b, m.encode.byteslice(-1, 1)
+    assert_raise(ArgumentError) { RIP::Auth.new(type: :crypto, extra: "\xab".b) }
+  end
+
   def test_refuses_what_is_not_authentication
     assert_raise(ArgumentError) { Auth.new("\x00\x02" + "\x00" * 18) }
     assert_raise(ArgumentError) { Auth.new("\xff\xff\x00\x02") }

@@ -85,6 +85,16 @@ u = RIP::Message.new(command: 9, entries: [], extra: "\x01\x02".b)
 RIP::Message.new(u.encode).to_hash   # => { command: 9, version: 2, entries: [], extra: "\x01\x02".b }
 ```
 
+An entry or an authentication entry read alone keeps the octets past
+its 20 as `extra` too, and writes them back. A message hands each entry
+its 20 octets only:
+
+```ruby
+e = RIP::Entry::V2.new(RIP::Entry::V2.new(prefix: '10.0.0.0/8', metric: 1).encode + "\xab\xcd".b)
+e.to_hash        # => { prefix: '10.0.0.0/8', metric: 1, extra: "\xab\xcd".b }
+e.encode.bytesize   # => 22
+```
+
 ## Authentication
 
 In version 2 and later, a first entry with the AFI 0xFFFF is the
