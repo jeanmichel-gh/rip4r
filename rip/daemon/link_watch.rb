@@ -28,8 +28,8 @@ module RIP
     # The kernel's word that a link changed, from a netlink socket in the
     # RTNLGRP_LINK group, read on a thread of its own: ospfv2's LinkWatch.
     # Each read that holds an RTM_NEWLINK or RTM_DELLINK calls the block
-    # once; what changed is read again from the interfaces' flags, so the
-    # message is not decoded.
+    # once, and so does the start, once subscribed; what changed is read
+    # again from the interfaces' flags, so the message is not decoded.
     #
     #   watch = LinkWatch.new { runner.push_links }.start
     #   watch.stop
@@ -51,9 +51,13 @@ module RIP
         @thread = nil
       end
 
+      # Subscribes, then calls the block once: a link that changed before
+      # the subscribe, after its interface was opened, sends no message
+      # that this socket reads.
       def start
         @sock = Socket.new(AF_NETLINK, Socket::SOCK_RAW, NETLINK_ROUTE)
         @sock.bind([AF_NETLINK, 0, 0, RTMGRP_LINK].pack('SSLL'))
+        @on_change.call
         @thread = Thread.new { run }
         self
       end
