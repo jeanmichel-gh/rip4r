@@ -37,10 +37,15 @@ A crafted message goes out from a socket of its own, opened for that
 message, from any source port and with any TTL. One whose source is not
 the sim's own address goes out through a raw socket, with IP and UDP
 headers built by `rip4r-sim`. Measured on Linux 7.0 between two
-namespaces: a forged source off the link reaches the receiver, by
-multicast and by unicast; a source that is the receiver's own address
-does not, since the receiver's kernel drops it before any socket sees
-it. So the `source_is_own` fault cannot be shown over the wire.
+namespaces:
+
+- A forged source off the link reaches the receiver, by multicast and by
+  unicast, only when the receiver's reverse-path filter is off:
+  `net.ipv4.conf.all.rp_filter` and the interface's both 0. On, strict
+  (1) or loose (2), the receiver's kernel drops it. Ubuntu turns it on.
+- A source that is the receiver's own address never arrives: the
+  receiver's kernel drops it before any socket sees it. So the
+  `source_is_own` fault cannot be shown over the wire.
 
 ## The HTTP API
 

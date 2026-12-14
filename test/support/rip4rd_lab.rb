@@ -93,6 +93,15 @@ class Rip4rdLab
   # `ip ARGS` in name's namespace.
   def ip(name, args) = sh("ip -n #{ns(name)} #{args}")
 
+  # The reverse-path filter on (strict 1, loose 2) or off (0) for the
+  # namespace and an interface: the kernel takes the higher of the two.
+  # A source off the link reaches RIP only with it off (measured; Ubuntu
+  # turns it on, ospflab has it off).
+  def rp_filter(name, interface, mode)
+    sh "ip netns exec #{ns(name)} sysctl -qw net.ipv4.conf.all.rp_filter=#{mode} " \
+       "net.ipv4.conf.#{interface}.rp_filter=#{mode}"
+  end
+
   # The namespace forwards IPv4, as a router in the middle must.
   def forward(name) = sh("ip netns exec #{ns(name)} sysctl -qw net.ipv4.ip_forward=1")
 

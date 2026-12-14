@@ -40,6 +40,8 @@ class Sim_Test < Test::Unit::TestCase
     Rip4rdLab.need(self)
     @lab = Rip4rdLab.new('rip4r-s').namespaces('r', 's')
     @lab.link('r', 'eth1', '10.0.12.1/24', 's', 'eth1', '10.0.12.2/24')
+    # So a forged source off the link reaches rip4rd: see the last test.
+    @lab.rp_filter('r', 'eth1', 0)
     @lab.rip4rd('r', 'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' } },
                      'redistribute' => [{ 'prefix' => '10.9.0.0/16' }])
     eventually(10, 'rip4rd up') { @lab.call('r', 'show.interfaces')&.first&.fetch('state') == 'up' }
@@ -94,15 +96,25 @@ class Sim_Test < Test::Unit::TestCase
   end
 
   # Measured: the receiver's kernel drops a message whose source is its
-  # own address, so source_is_own never reaches rip4rd over the wire.
-  def test_a_message_from_the_receivers_own_address_never_reaches_it
-    before = received
-    post('/api/fault', 'case' => 'not_from_rip_port')
-    eventually(5, 'the first fault received') { received == before + 1 }
-    a = post('/api/fault', 'case' => 'source_is_own', 'to' => '10.0.12.1')
-    assert_equal '10.0.12.1', a['source']
-    post('/api/fault', 'case' => 'not_from_rip_port')
-    eventually(5, 'the fault after it received') { received == before + 2 }
-    assert_equal before + 2, received, 'source_is_own did not arrive'
+  # own address, so source_is_own never reaches rip4rd over the wire; and
+  # with its reverse-path filter on, strict or loose, one from a source
+  # off the link too. Each is sent between two that arrive.
+  def test_what_the_receivers_kernel_drops
+    dropped = lambda do |body|
+      before = received
+      post('/api/fault', 'case' => 'not_from_rip_port')
+      eventually(5, 'the fault before it received') { received == before + 1 }
+      post('/api/fault', body)
+      post('/api/fault', 'case' => 'not_from_rip_port')
+      eventually(5, 'the fault after it received') { received >= before + 2 }
+      received == before + 2
+    end
+    assert dropped.call('case' => 'source_is_own', 'to' => '10.0.12.1'), 'source_is_own'
+    [1, 2].each do |mode|
+      @lab.rp_filter('r', 'eth1', mode)
+      assert dropped.call('case' => 'source_not_connected'), "rp_filter #{mode}"
+    end
+    @lab.rp_filter('r', 'eth1', 0)
+    refute dropped.call('case' => 'source_not_connected'), 'rp_filter 0: it arrives'
   end
 end

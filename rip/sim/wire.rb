@@ -40,7 +40,9 @@ module RIP
     # Linux 7.0 between two namespaces (2026-12-14):
     #
     # - a source off the link, 10.9.9.2, reaches the receiver's socket,
-    #   multicast to 224.0.0.9 and unicast alike;
+    #   multicast to 224.0.0.9 and unicast alike, when the receiver's
+    #   reverse-path filter is off (rp_filter 0); on, strict or loose,
+    #   its kernel drops it. Ubuntu turns the filter on.
     # - a source that is the receiver's own address does not: the
     #   receiver's kernel drops it before any socket sees it.
     class Wire

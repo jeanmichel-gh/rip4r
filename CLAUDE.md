@@ -799,8 +799,11 @@ Each has a test in `test/unit/sim/`, `test/functional/sim_test.rb`,
   address and any port, with any TTL; with a source not its own, from a
   raw socket (root), its IP and UDP headers built in `Sim::Wire`.
   Measured on Linux 7.0: a forged source off the link arrives, multicast
-  and unicast; the receiver's own address as source does not, dropped
-  by its kernel, so `source_is_own` cannot be shown over the wire.
+  and unicast, only with the receiver's reverse-path filter off; on,
+  strict or loose, its kernel drops it. CI's first run of #16 failed on
+  this: Ubuntu turns the filter on, ospflab has it off, so the lab sets
+  it (`Rip4rdLab#rp_filter`). The receiver's own address as source never
+  arrives, so `source_is_own` cannot be shown over the wire.
 - A fault answers what the receiver must be set to for it
   (`receiver`): a password, RIP-1 only. The RIPng entries are refused
   until step 9.
