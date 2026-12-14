@@ -51,7 +51,7 @@ jobs:
   # network namespaces, as root. test/support/frr_rip.rb has the harness,
   # after isis's interop-frr job.
   interop:
-    name: interop (FRR)
+    name: interop (root, FRR's ripd)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
