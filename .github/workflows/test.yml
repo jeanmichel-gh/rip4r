@@ -45,7 +45,9 @@ jobs:
       - name: Unit tests with frozen string literals
         # Catches code that mutates a string literal before Ruby freezes them.
         run: bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
-      - name: Each unit test file alone
+      - name: Functional tests
+        run: bundle exec ruby test/run_functional.rb
+      - name: Each unit and functional test file alone
         # A file that leans on another file's require fails here.
         run: bundle exec ruby test/run_alone.rb
 

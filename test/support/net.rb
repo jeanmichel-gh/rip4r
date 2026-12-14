@@ -46,7 +46,16 @@ class Net
 
   # A router named +name+, with interfaces { 'eth1' => [lan, address, options] }.
   def router(name, interfaces, **options)
-    r = RIP::Router.new(scheduler: @scheduler, random: Random.new(@seed + @routers.size), **options)
+    add(name, RIP::Router.new(scheduler: @scheduler, random: Random.new(@seed + @routers.size), **options), interfaces)
+  end
+
+  # A neighbor that misbehaves, RIP::Behaviour +script+, on the LANs.
+  def behaviour(name, script, interfaces, **options)
+    b = RIP::Behaviour.new(script, scheduler: @scheduler, random: Random.new(@seed + @routers.size), **options)
+    add(name, b, interfaces)
+  end
+
+  def add(name, r, interfaces)
     @routers[name] = r
     interfaces.each do |ifname, (lan, address, opts)|
       r.add_interface(ifname, address: address, **(opts || {}))
