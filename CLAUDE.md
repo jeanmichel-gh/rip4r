@@ -46,6 +46,13 @@ EIGRP and PIM-SM start.
   owner, 2026-12-14).
 - **A topic is a `claude/<topic>` branch, and its pull request's base
   is `develop-rip4r`**, never `master`. `gh pr create --base develop-rip4r`.
+- **A topic meets every rule a topic on `master` would** (the owner,
+  2026-12-14: "same testing and commit requirements as all the other
+  protocols, the only difference is that we commit / merge into a
+  development branch"): one commit per topic with its tests and
+  documents, the full suite and CI green before it merges, a fix with
+  a test that failed before it, `protocol-conventions.md` and its
+  interop stages. Only the merge target differs.
 - Update a topic branch by rebasing on `origin/develop-rip4r` and pushing
   with `--force-with-lease`. Never merge `develop-rip4r` into it.
 - Every merge is a merge commit. The repository allows nothing else.
@@ -91,6 +98,7 @@ rip/entry.rb        RIP::Entry: V1, V2, Ng and NgNextHop
 rip/auth.rb         RIP::Auth: Password (type 2), Crypto (type 3) with its
                     trailer, Unknown
 rip/validation.rb   RIP::Validation: the receive rules, by finding
+rip/classful.rb     RIP::Classful: RIP-1's view of an address (3.7, 4.3)
 rip/router.rb       RIP::Router: the table, input and output, timers
 rip/fault.rb        RIP::Fault: the catalog of crafted messages
 rip/behaviour.rb    RIP::Behaviour: neighbors that misbehave over time
@@ -164,9 +172,10 @@ As isis and bfd4r (routescope `docs/design/protocol-conventions.md`,
 part 8):
 
 - **Protocol code never reads the system clock and never sleeps.**
-  `RIP::Router` is told the time with each call and answers with what
-  to send, when, and the route changes; it keeps no thread, socket or
-  clock.
+  `RIP::Router` is given a `RIP::Runtime::Scheduler` on a clock; its
+  timers are the scheduler's. It is told what arrives, and answers with
+  what to send (`on_send`) and the route changes (`on_event`); it keeps
+  no thread or socket. Tests run it on a `ManualClock`.
 - Time is seconds as a Float, on a monotonic clock.
 - Randomness is injected, so a test with a seed runs the same every
   time. RIP needs it: the update timer's offset and the triggered
@@ -332,7 +341,7 @@ pull request with its tests, into `develop-rip4r`.
 | Step | Status |
 | --- | --- |
 | 1. The codec: messages, the entry kinds, both authentication kinds, `Validation`, the `to_hash` catalog, `docs/building-objects.md` | Built, #1 |
-| 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Not started |
+| 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Not started |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | Not started |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Not started |
@@ -346,6 +355,33 @@ pull request with its tests, into `develop-rip4r`.
 Later, each with its own design: RIP as a PE to CE protocol in bgp4rd's
 VRFs (RFC 4364 section 7), and RIP on demand circuits (RFC 2091).
 
+### Step 2, as built
+
+Where RFC 2453 leaves a choice, or `rip.md` says less, the Router does
+this. Each has a test in `test/unit/router_test.rb`.
+
+- The first triggered update goes at once; the random 1 to 5 s is the
+  hold after it, in which further changes wait for one update (3.10.1:
+  "After a triggered update is sent, a timer should be set").
+- A regular update clears the change flags, as a triggered one does:
+  it said everything.
+- A triggered update sends every changed route, a poisoned one too;
+  3.10.1 allows leaving it out.
+- Split horizon applies to routes learned on the interface, not to its
+  connected network.
+- A connected or redistributed route is never replaced by a learned
+  one.
+- From the router a route came from, a new next hop or tag at the same
+  metric is adopted, as a new metric is.
+- A RIP-2 entry's host bits past its mask are cleared; a mask that is
+  not contiguous makes the entry ignored; a mask of zero is read as
+  RIP-1 (4.3).
+- A RIP-1 address with nothing set past its natural mask is the
+  classful network, even inside the receiver's network (3.7: "128.6.0.0
+  is a network number").
+- The clock and the scheduler are bfd4r's, copied from isis, and so are
+  their tests, from Minitest to test-unit.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -353,3 +389,4 @@ VRFs (RFC 4364 section 7), and RIP on demand circuits (RFC 2091).
   the same day (e7a3a3c), its push run green.
 - 2026-12-14: `develop` renamed `develop-rip4r`, the owner's naming;
   GitHub moved its protection with it.
+- 2026-12-14: step 2, the Router, opened as #3 into `develop-rip4r`.
