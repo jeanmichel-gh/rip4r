@@ -32,8 +32,6 @@ class Faults_Test < Test::Unit::TestCase
 
   # The entries our Router cannot be set up to meet yet, and why.
   NOT_REACHED = {
-    key_id_unknown: 'keyed digests are rip.md\'s step 6',
-    seq_decreasing: 'keyed digests are rip.md\'s step 6',
     source_not_link_local: 'RIPng is rip.md\'s step 9',
     hop_limit_not_255: 'RIPng is rip.md\'s step 9',
     bad_prefix_length: 'RIPng is rip.md\'s step 9',
@@ -41,6 +39,9 @@ class Faults_Test < Test::Unit::TestCase
   }.freeze
 
   CONNECTED = '10.0.12.0/24'
+  # The route of what the peer sent before an entry, when the entry
+  # needs a history: seq_decreasing's last sequence number.
+  BEFORE = '10.9.0.0/16'
 
   def router(entry, policy: :rfc)
     @s = Runtime::Scheduler.new(Runtime::ManualClock.new)
@@ -49,10 +50,23 @@ class Faults_Test < Test::Unit::TestCase
     options = {}
     options[:receive] = ctx[:receive] if ctx[:receive]
     options[:password] = ctx[:password] if ctx[:auth] == :password
+    options[:keys] = [Fault::KEY] if ctx[:auth] == :crypto
     r.add_interface('e1', address: Fault::RECEIVER, **options)
+    before(r, ctx)
     @findings = []
     r.on_event { |type, data| @findings << data[:finding].name if type == :finding }
     r
+  end
+
+  # What the entry's context says the receiver heard before: a message
+  # signed with Fault::KEY at each last sequence number, so the peer has
+  # a route in service.
+  def before(r, ctx)
+    (ctx[:last_sequence] || {}).each do |key_id, sequence|
+      sa = SecurityAssociation.new(**Fault::KEY, key_id: key_id)
+      m = Message.new(command: :response, entries: [{ prefix: BEFORE, metric: 1 }])
+      r.receive(Message.new(sa.sign(m, sequence: sequence)), interface: 'e1', source: Fault::PEER)
+    end
   end
 
   # Sends the entry to the router, as the wire gives it.
@@ -68,7 +82,7 @@ class Faults_Test < Test::Unit::TestCase
 
   def test_every_entry_is_reached_or_says_why_not
     assert_empty NOT_REACHED.keys - Fault.names
-    assert_equal NOT_REACHED.keys.sort, Fault.catalog.select { _1[:ripng] || _1[:context][:auth] == :crypto }.map { _1[:name] }.sort
+    assert_equal NOT_REACHED.keys.sort, Fault.catalog.select { _1[:ripng] }.map { _1[:name] }.sort
   end
 
   def test_each_entry_against_our_router
@@ -80,7 +94,7 @@ class Faults_Test < Test::Unit::TestCase
       assert_equal [e[:name]], @findings, e[:name]
       case e[:action]
       when :discard
-        assert_equal({}, learned(r), e[:name])
+        assert_equal({}, learned(r).except(BEFORE), e[:name])
         assert_equal 1, r.counters[:discarded], e[:name]
       when :ignore_entry
         assert_equal({ Fault::ROUTE => Fault::PEER }, learned(r), e[:name])

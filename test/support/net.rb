@@ -31,8 +31,9 @@ require_relative '../../rip4r'
 class Net
   attr_reader :scheduler, :routers, :log
 
-  def initialize(seed: 1)
-    @scheduler = RIP::Runtime::Scheduler.new(RIP::Runtime::ManualClock.new)
+  # wall_start: the clock's time of day at 0, for keys' lifetimes.
+  def initialize(seed: 1, wall_start: RIP::Runtime::ManualClock::WALL_START)
+    @scheduler = RIP::Runtime::Scheduler.new(RIP::Runtime::ManualClock.new(wall_start: wall_start))
     @seed = seed
     @routers = {}
     @lans = Hash.new { |h, k| h[k] = [] }

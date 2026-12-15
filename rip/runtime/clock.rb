@@ -34,10 +34,12 @@ module RIP
     # that means nothing. Only differences between two readings are
     # meaningful.
     #
-    # A clock also answers #wall, a Time for log lines and nothing else.
-    # Wall time never decides anything in the protocol; it comes through
-    # the clock only so the source scan can keep protocol code off the
-    # system clock.
+    # A clock also answers #wall, a Time for log lines, and for one
+    # decision: the lifetimes of security associations, which RFC 4822
+    # 2.2 gives as "the day and time". Nothing else in the protocol is
+    # decided by it. It comes through the clock so the source scan can
+    # keep protocol code off the system clock, and a ManualClock's
+    # moves with its seconds.
 
     # The real clock: the operating system's monotonic clock.
     #

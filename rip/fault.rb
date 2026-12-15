@@ -22,6 +22,7 @@
 
 require 'rip/message'
 require 'rip/validation'
+require 'rip/security_association'
 
 module RIP
   # The catalog of crafted messages, as bgp4r's BGP::Fault and ldp4r's
@@ -49,6 +50,12 @@ module RIP
     # receiver that ignores one entry is seen to keep the other.
     ROUTE = '10.1.0.0/16'
     NG_ROUTE = '2001:db8:1::/48'
+    # The security association peer and receiver share for the keyed
+    # entries, Key ID 1. An entry whose message carries it is signed with
+    # it on the wire, so its digest is right and only the one wrong
+    # thing is wrong: seq_decreasing reaches its sequence number, past
+    # the digest a receiver checks first (RFC 4822 2.3.2).
+    KEY = { key_id: 1, algorithm: :md5, key: 'secret' }.freeze
 
     # Each entry: [name, description, the RFC section, a block (peer,
     # receiver) that builds the message], then options, each a key of
@@ -164,8 +171,13 @@ module RIP
       entry(name)[:build].call(peer, receiver)
     end
 
+    # The octets: signed with KEY when the message carries its Key ID.
     def wire(name, **where)
-      build(name, **where).encode
+      m = build(name, **where)
+      a = m.is_a?(Message) && m.auth
+      return m.encode unless a.is_a?(Auth::Crypto) && a.key_id == KEY[:key_id]
+
+      SecurityAssociation.new(**KEY).sign(m, sequence: a.sequence)
     end
 
     # What Validation is told about the receiver of an entry, as

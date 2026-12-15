@@ -241,7 +241,10 @@ part 8):
   timers are the scheduler's. It is told what arrives, and answers with
   what to send (`on_send`) and the route changes (`on_event`); it keeps
   no thread or socket. Tests run it on a `ManualClock`.
-- Time is seconds as a Float, on a monotonic clock.
+- Time is seconds as a Float, on a monotonic clock. The clock's
+  `wall`, a Time, is for log lines and for one decision: the lifetimes
+  of security associations, which RFC 4822 2.2 gives as a day and time.
+  The Router reads it from its scheduler's clock.
 - Randomness is injected, so a test with a seed runs the same every
   time. RIP needs it: the update timer's offset and the triggered
   update's wait (RFC 2453 3.8, 3.10.1).
@@ -479,7 +482,7 @@ pull request with its tests, into `develop-rip4r`.
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Built, in two parts, below: #16, #17 |
-| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a opened as #18 |
+| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a built, #18; 6b opened as #19 |
 | `develop-rip4r` into `master` | After step 6 |
 | 7. routescope: the integration, then its views | Waits for the merge into `master` |
 | 8. rip-lab and rip-frr | Not started |
@@ -523,7 +526,7 @@ the wire against FRR, which is the step's gate.
 | Part | What | Status |
 | --- | --- | --- |
 | 6a | `RIP::SecurityAssociation` and `RIP::KeyChain`: keyed MD5 and HMAC-SHA1, -256, -384 and -512, sign and verify, lifetimes and rollover; FRR's MD5 recordings and our own HMAC fixtures | Built, #18 |
-| 6b | The Router: keys on an interface, a non-decreasing sequence number per association, receipt by Key ID, the last sequence number per association and sender, lost connectivity (2.3.2 (6)), security events; the catalog's `key_id_unknown` and `seq_decreasing` in the functional tier | Not started |
+| 6b | The Router: keys on an interface, a non-decreasing sequence number per association, receipt by Key ID, the last sequence number per association and sender, lost connectivity (2.3.2 (6)), security events; the catalog's `key_id_unknown` and `seq_decreasing` in the functional tier | Built, #19 |
 | 6c | `rip4rd` and `rip4r-sim`: keys in the file, masked; the neighbor and faults with real digests; the fault matrix's two rows run | Not started |
 | 6d | Password and MD5 on the wire against FRR's `ripd`, both ways, each a required check; HMAC recorded as unverified | Not started |
 
@@ -893,6 +896,49 @@ Each has a test in `test/unit/security_association_test.rb`.
   neighbor uses the new one (5.1 (1), a SHOULD), and the "fail secure"
   switch (5.1, a SHOULD). Each waits for the owner's word.
 
+### Step 6b, as built
+
+Each has a test in `test/functional/keys_test.rb` or `faults_test.rb`.
+
+- An interface takes `keys:`, a `KeyChain` or its associations, and
+  not with `password:` too. A version 2 message out of it is signed
+  with the association `KeyChain#for_send` picks, its sequence number
+  from 0, one more each message, per interface and Key ID, never past
+  the field's largest. With no association begun nothing is sent, and
+  `unsigned` counts it.
+- On receipt, `Validation.check` is told the Key IDs accepted now, a
+  digest checked by the Key ID's association alone, the sender's last
+  sequence numbers, and whether its connectivity was lost: no route
+  from it in service (RFC 4822 2.3.2 (6)). An accepted message's
+  sequence number becomes the last, per interface, sender and Key ID
+  (2.3.2 (7)).
+- Measured on the manual clock: while the sender's routes are in
+  service an older sequence number and 0 are both discarded; once they
+  expired, 0 and a higher number are taken and a lower non-zero one is
+  still discarded. A rollover with overlapping lifetimes moves the
+  sends from Key ID 1 to 2 when 2's lifetime begins, the new key from
+  0, and the route never leaves.
+- `:security` is a new Router event, said once until a valid key
+  sends again: `no_key`, or `last_key_expired` when the last
+  association is used past its lifetime (5.1 (2)). rip4rd's Core does
+  not publish it yet: a Core's interfaces get keys in 6c, which adds
+  it as an event kind.
+- The Router reads the time of day from its scheduler's clock, `wall`,
+  for the lifetimes; "Time and execution" names that one use.
+- `Fault::KEY`, keyed MD5 with Key ID 1, signs a catalog message that
+  carries its Key ID on the wire, so `seq_decreasing` reaches the
+  sequence number past the digest a receiver checks first. The
+  functional tier now reaches both keyed entries; before them, the peer
+  sends a signed message at the entry's last sequence number.
+- Open for 6d: 25 entries with a keyed digest's trailer pass RFC 2453's
+  512 octets (24 entries, the authentication entry, then 4 and 16 to 64
+  octets of trailer). RFC 4822 says nothing of it; what FRR's ripd
+  sends with MD5 and many routes is to be measured there.
+- rip.md's "zero shown with split horizon off and stopped with it on"
+  after route expiry is not understood here, and so not built as a
+  test: the tests above show zero refused while routes live and taken
+  once they expired.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -942,3 +988,8 @@ Each has a test in `test/unit/security_association_test.rb`.
 - 2026-12-15: #17 merged (61ef985), its push run green. Step 5 is built.
 - 2026-12-15: step 6 split in four; 6a, the security associations,
   opened as #18 into `develop-rip4r`.
+- 2026-12-15: #18 merged (ada6ecc), its push run green; #17 and #18
+  were merged by a job in the parent session on the owner's standing
+  word, after every check passed on the head it pinned.
+- 2026-12-15: step 6b, keys in the Router, opened as #19 into
+  `develop-rip4r`.
