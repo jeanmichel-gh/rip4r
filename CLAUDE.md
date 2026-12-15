@@ -98,6 +98,10 @@ rip/entry.rb        RIP::Entry: V1, V2, Ng and NgNextHop
 rip/auth.rb         RIP::Auth: Password (type 2), Crypto (type 3) with its
                     trailer, Unknown
 rip/validation.rb   RIP::Validation: the receive rules, by finding
+rip/security_association.rb
+                    RIP::SecurityAssociation (RFC 4822 2.2): keyed MD5
+                    and HMAC-SHA, sign and verify; RIP::KeyChain, an
+                    interface's associations and their lifetimes
 rip/classful.rb     RIP::Classful: RIP-1's view of an address (3.7, 4.3)
 rip/router.rb       RIP::Router: the table, input and output, timers
 rip/fault.rb        RIP::Fault: the catalog of crafted messages
@@ -474,8 +478,8 @@ pull request with its tests, into `develop-rip4r`.
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
-| 5. `rip4r-sim` and the fault matrix against `rip4rd` | In two parts, below; 5a built, #16; 5b opened as #17 |
-| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
+| 5. `rip4r-sim` and the fault matrix against `rip4rd` | Built, in two parts, below: #16, #17 |
+| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a opened as #18 |
 | `develop-rip4r` into `master` | After step 6 |
 | 7. routescope: the integration, then its views | Waits for the merge into `master` |
 | 8. rip-lab and rip-frr | Not started |
@@ -510,6 +514,18 @@ matrix it runs.
 | --- | --- | --- |
 | 5a | `rip4r-sim`: crafted messages, catalog faults, a neighbor with routes and scripts, its HTTP API and program, `docs/sim.md` | Built, #16 |
 | 5b | The fault matrix: every catalog entry and behaviour against `rip4rd` in namespaces, `docs/fault-matrix.md` held by a unit test | Built, #17 |
+
+### Step 6, in parts
+
+As step 4: the library first, then the Router, then the programs, then
+the wire against FRR, which is the step's gate.
+
+| Part | What | Status |
+| --- | --- | --- |
+| 6a | `RIP::SecurityAssociation` and `RIP::KeyChain`: keyed MD5 and HMAC-SHA1, -256, -384 and -512, sign and verify, lifetimes and rollover; FRR's MD5 recordings and our own HMAC fixtures | Built, #18 |
+| 6b | The Router: keys on an interface, a non-decreasing sequence number per association, receipt by Key ID, the last sequence number per association and sender, lost connectivity (2.3.2 (6)), security events; the catalog's `key_id_unknown` and `seq_decreasing` in the functional tier | Not started |
+| 6c | `rip4rd` and `rip4r-sim`: keys in the file, masked; the neighbor and faults with real digests; the fault matrix's two rows run | Not started |
+| 6d | Password and MD5 on the wire against FRR's `ripd`, both ways, each a required check; HMAC recorded as unverified | Not started |
 
 ### Step 2, as built
 
@@ -846,6 +862,37 @@ Each has a test in `test/unit/sim/`, `test/functional/sim_test.rb`,
   `rip4rd` saw against its triggered updates. The 1 to 5 s itself is
   held on a manual clock by `test/functional/behaviours_test.rb`.
 
+### Step 6a, as built
+
+Each has a test in `test/unit/security_association_test.rb`.
+
+- Keyed MD5 is RFC 4822 2.4 as written, measured on FRR 10.7.1's
+  recordings (`test/fixtures/frr-md5*.pcap`, key `secret`): MD5 over
+  the packet up to the trailer's 0xFFFF 0x0001, then the key padded to
+  16 octets. Every recorded packet verifies, and signing FRR's message
+  again with its Key ID and sequence number gives FRR's octets back.
+  FRR's default Auth Data Length, 20, and `auth-length rfc`'s 16 give
+  different digests, since the field is hashed; we send 16.
+- FRR starts its sequence number at 0 and adds 1 a message, the
+  recordings show; 6b's Router is to do the same, as 2.3.2's "NOTA BENE"
+  asks of a router that kept no count.
+- HMAC is 2.5 as written, held to FIPS 198 computed by hand in the
+  test, with keys shorter than L, of L, between L and the block size,
+  and longer. 2.5's Ko hashes a key longer than L, where HMAC's own
+  rule hashes only one longer than the block: between the two they
+  differ, and the test shows it.
+- `test/fixtures/rip4r-hmac.json` holds one signed message per
+  algorithm, our own encoding, recorded as unverified: no peer we have
+  speaks HMAC-SHA (rip.md, step 6).
+- A `KeyChain` sends with the valid association whose sending began
+  last, so a new key takes over when its lifetime begins (3.2), and
+  receives with the one the Key ID names, never another. When every
+  association has expired, the last to send is used still and the
+  caller told, for a security event (5.1 (2)).
+- Not built: sending with both keys during a rollover until every
+  neighbor uses the new one (5.1 (1), a SHOULD), and the "fail secure"
+  switch (5.1, a SHOULD). Each waits for the owner's word.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -892,3 +939,6 @@ Each has a test in `test/unit/sim/`, `test/functional/sim_test.rb`,
 - 2026-12-15: #16 merged (7a10015), its push run green.
 - 2026-12-15: step 5b, the fault matrix against `rip4rd`, opened as #17
   into `develop-rip4r`.
+- 2026-12-15: #17 merged (61ef985), its push run green. Step 5 is built.
+- 2026-12-15: step 6 split in four; 6a, the security associations,
+  opened as #18 into `develop-rip4r`.

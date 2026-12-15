@@ -111,7 +111,7 @@ pw.encode.bytesize     # => 44
 Type 3 (RFC 4822 2.1) holds the Packet Length, worked out from the
 entries unless given, the Key ID, the Authentication Data Length, the
 sequence number, and a trailer after the entries with the digest. The
-digest is octets: rip4r computes none here.
+digest is octets, right or wrong on purpose: the codec computes none.
 
 ```ruby
 md5 = RIP::Message.new(command: :response,
@@ -133,6 +133,29 @@ frr = RIP::Auth.new(type: :crypto, key_id: 1, digest: "\x11".b * 16, auth_data_l
 frr.auth_data_length   # => 20
 frr.digest.bytesize    # => 16
 ```
+
+A security association computes it (RFC 4822 2.2): a Key ID, an
+algorithm, keyed MD5 or HMAC-SHA1, -256, -384 or -512, and a key that
+is never shown. It signs a message with a sequence number, and
+verifies the octets of one:
+
+```ruby
+sa = RIP::SecurityAssociation.new(key_id: 1, algorithm: :md5, key: 'secret')
+signed = sa.sign(md5, sequence: 6)
+RIP::Message.new(signed).auth.sequence   # => 6
+sa.verify(signed)                        # => true
+signed.include?('secret')                # => false
+sha = RIP::SecurityAssociation.new(key_id: 2, algorithm: :sha256, key: 'k')
+sha.sign(md5, sequence: 1).bytesize      # => 80
+sha.verify(signed)                       # => false
+sa.inspect                               # => '#<RIP::SecurityAssociation key_id=1 md5>'
+```
+
+The key is not in the message: a keyed MD5 digest is computed with
+the key in the Authentication Data's place (2.4), an HMAC with Apad
+there (2.5). A `RIP::KeyChain` holds an interface's associations, each
+with its send and accept lifetimes, and chooses one to send with and
+the one a Key ID names on receipt, never another (3.2).
 
 The type picks the class through a registry, as isis's TLVs do. A
 type nobody registered is `Unknown`, kept with its octets and written
