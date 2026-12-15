@@ -482,7 +482,7 @@ pull request with its tests, into `develop-rip4r`.
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Built, in two parts, below: #16, #17 |
-| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a built, #18; 6b opened as #19 |
+| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a built, #18; 6b built, #19; 6c opened as #20 |
 | `develop-rip4r` into `master` | After step 6 |
 | 7. routescope: the integration, then its views | Waits for the merge into `master` |
 | 8. rip-lab and rip-frr | Not started |
@@ -527,7 +527,7 @@ the wire against FRR, which is the step's gate.
 | --- | --- | --- |
 | 6a | `RIP::SecurityAssociation` and `RIP::KeyChain`: keyed MD5 and HMAC-SHA1, -256, -384 and -512, sign and verify, lifetimes and rollover; FRR's MD5 recordings and our own HMAC fixtures | Built, #18 |
 | 6b | The Router: keys on an interface, a non-decreasing sequence number per association, receipt by Key ID, the last sequence number per association and sender, lost connectivity (2.3.2 (6)), security events; the catalog's `key_id_unknown` and `seq_decreasing` in the functional tier | Built, #19 |
-| 6c | `rip4rd` and `rip4r-sim`: keys in the file, masked; the neighbor and faults with real digests; the fault matrix's two rows run | Not started |
+| 6c | `rip4rd` and `rip4r-sim`: keys in the file, masked; the neighbor and faults with real digests; the fault matrix's two rows run | Built, #20 |
 | 6d | Password and MD5 on the wire against FRR's `ripd`, both ways, each a required check; HMAC recorded as unverified | Not started |
 
 ### Step 2, as built
@@ -602,15 +602,16 @@ or `test/functional/api_test.rb`.
 - The file is YAML, and an unknown key is refused by name:
   `socket`, `interfaces` (each `Router#add_interface`'s keywords),
   `timers`, `halfway`, `policy` and `redistribute`.
-  `show.configuration` gives each password as `redacted`, as ldp4rd
-  does.
+  `show.configuration` gives each password and key as `redacted`, as
+  ldp4rd does.
 - The API answers `api.info`, `show.routes` (one `prefix` or all,
   each with its `timer` and `expires_in`), `show.neighbors` (a router
   heard, by interface and address, with its messages and its findings
   by name), `show.interfaces` (with sent and received counts),
   `show.configuration`, `show.counters` and `clear.routes`, and streams
   `events.subscribe`. The event kinds are `route`, `finding`,
-  `neighbor`, `config` and `overflow`, in bgp4r's shape with `peer`.
+  `neighbor`, `config`, `kernel`, `security` and `overflow`, in bgp4r's
+  shape with `peer`.
 - A message shorter than 4 octets is not a message, so no `Validation`
   finding names it; the daemon counts it as `too_short` on its
   neighbor and in `show.counters`.
@@ -728,8 +729,9 @@ Each has a test in `test/unit/daemon/candidate_test.rb`,
 - The candidate is always a file rip4rd would read, defaults in: lines
   that Config refuses leave it, and a key left out compares the same as
   one at its default.
-- A password sent back as the mask keeps the running one (rip.md); a
-  changed one shows masked in `compare`. No secret leaves the API.
+- A password or a key sent back as the mask keeps the running one
+  (rip.md); a changed one shows masked in `compare`. No secret leaves
+  the API.
 - A commit applies a redistributed route at once, adds or takes away an
   interface, and takes an interface down and up for its own keys, said
   in `warnings`. A key the Router or the kernel writer reads once
@@ -920,9 +922,8 @@ Each has a test in `test/functional/keys_test.rb` or `faults_test.rb`.
   0, and the route never leaves.
 - `:security` is a new Router event, said once until a valid key
   sends again: `no_key`, or `last_key_expired` when the last
-  association is used past its lifetime (5.1 (2)). rip4rd's Core does
-  not publish it yet: a Core's interfaces get keys in 6c, which adds
-  it as an event kind.
+  association is used past its lifetime (5.1 (2)). rip4rd publishes it
+  from 6c.
 - The Router reads the time of day from its scheduler's clock, `wall`,
   for the lifetimes; "Time and execution" names that one use.
 - `Fault::KEY`, keyed MD5 with Key ID 1, signs a catalog message that
@@ -938,6 +939,41 @@ Each has a test in `test/functional/keys_test.rb` or `faults_test.rb`.
   after route expiry is not understood here, and so not built as a
   test: the tests above show zero refused while routes live and taken
   once they expired.
+
+### Step 6c, as built
+
+Each has a test in `test/functional/daemon_keys_test.rb`,
+`sim_test.rb` or the fault matrix.
+
+- rip4rd's file gives an interface `keys`, a mapping of Key IDs, each
+  with `algorithm`, `key` and the four lifetimes as ISO 8601 times
+  with their zone. `RIP::KeyChain.options` reads that mapping for the
+  file and for rip4r-sim alike, and its errors name the Key ID.
+- `show.configuration`, its set lines and `compare` give each key as
+  `redacted`; `show.interfaces` gives the Key IDs and algorithms. A key
+  sent back as the mask keeps the running one. In set lines a Key ID
+  is a path word, `set interfaces eth1 keys 1 key ...`: a path's words
+  are read back as Strings, so they are quoted only for a space or a
+  quote.
+- A commit that changes an interface's keys alone changes them in
+  place (RFC 4822 3.1), with no warning: the interface stays up, its
+  routes stay, and its sequence numbers go on. Any other change takes
+  the interface down and up, as before.
+- `security` is an event kind of rip4rd and rip4r-sim, at `warn`;
+  the last key's expiry names the interface and Key ID (5.1 (2)).
+  `api.info`'s `event_kinds` gains it.
+- rip4r-sim's neighbor takes `keys`, and its status shows the Key IDs
+  and algorithms. `send` takes `sign`: a message from its fields,
+  signed with the key, algorithm, Key ID and sequence number given.
+  `poison` signs its poisoned message again through `Router#sign`;
+  before, the digest would have covered the old metrics.
+- A keyed catalog entry is sent with what the receiver must have heard
+  first (`Fault.before`): `seq_decreasing` after a message signed at
+  sequence 10, carrying `Fault::BEFORE_ROUTE`, 10.2.0.0/16. `fault`
+  answers the receiver's `keys` (`Fault.keys`, the catalog's test key).
+- The fault matrix runs its two keyed rows against rip4rd, set up with
+  that key: both discarded, as RFC 4822 2.3.2 expects
+  (`docs/fault-matrix.md`).
 
 ### The develop-rip4r branch, as it goes
 
@@ -993,3 +1029,8 @@ Each has a test in `test/functional/keys_test.rb` or `faults_test.rb`.
   word, after every check passed on the head it pinned.
 - 2026-12-15: step 6b, keys in the Router, opened as #19 into
   `develop-rip4r`.
+- 2026-12-15: #19 merged (5dfbc68) by a job in the parent session on
+  the owner's standing word, pinned to its head with every check
+  green; its push run green.
+- 2026-12-15: step 6c, keys in rip4rd and rip4r-sim, opened as #20
+  into `develop-rip4r`.

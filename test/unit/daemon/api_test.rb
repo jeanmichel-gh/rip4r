@@ -61,7 +61,7 @@ class Api_Test < Test::Unit::TestCase
     assert_equal %w[api.info clear.routes config.changed config.commit config.compare config.discard config.history
                     config.load config.replace config.rollback events.subscribe events.unsubscribe show.configuration
                     show.counters show.interfaces show.kernel show.neighbors show.routes], r['methods']
-    assert_equal %w[route finding neighbor config kernel overflow], r['event_kinds']
+    assert_equal %w[route finding neighbor config kernel security overflow], r['event_kinds']
     assert_equal [RIP::VERSION, 1], r.values_at('version', 'api')
     assert_kind_of Integer, r['event_seq']
   end

@@ -125,8 +125,15 @@ module RIP
         end
       end
 
+      # A path's words are read back as Strings whatever they look like,
+      # so a Key ID 1 needs no quotes there; a value's do.
       def line(verb, path, value = :none)
-        ([verb] + path.map { token(_1) } + (value == :none ? [] : [token(value)])).join(' ')
+        ([verb] + path.map { word(_1) } + (value == :none ? [] : [token(value)])).join(' ')
+      end
+
+      def word(key)
+        s = key.to_s
+        s.match?(/\A[^\s"\\]+\z/) ? s : token(s)
       end
 
       # The line's words: double quotes hold spaces, \" and \\ inside

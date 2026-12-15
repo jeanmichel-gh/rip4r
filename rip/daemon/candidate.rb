@@ -48,7 +48,7 @@ module RIP
     class Candidate
       # Configurations kept behind the running one.
       ROLLBACKS = 20
-      MASKED = { 'password' => Config::MASK }.freeze
+      MASKED = { 'password' => Config::MASK, 'key' => Config::MASK }.freeze
 
       # core answers config, reconfigure(config, check:) and wall.
       def initialize(core)
@@ -165,17 +165,26 @@ module RIP
         { errors: [e.message] }
       end
 
-      # A password sent back as the mask is the running one.
+      # A password or a key sent back as the mask is the running one.
       def unmask(tree)
         (tree['interfaces'] || {}).each do |name, i|
-          next unless i.is_a?(Hash) && i['password'] == Config::MASK
+          next unless i.is_a?(Hash)
 
-          kept = @running.dig('interfaces', name, 'password')
-          raise Config::Error, "interface #{name} password: #{Config::MASK} is the mask, and #{name} has no password to keep" unless kept
+          if i['password'] == Config::MASK
+            i['password'] = kept(['interfaces', name, 'password'], "interface #{name} password", "#{name} has no password")
+          end
+          (i['keys'].is_a?(Hash) ? i['keys'] : {}).each do |id, k|
+            next unless k.is_a?(Hash) && k['key'] == Config::MASK
 
-          i['password'] = kept
+            k['key'] = kept(['interfaces', name, 'keys', id.to_s, 'key'], "interface #{name} key #{id}",
+                            "#{name} has no key #{id}")
+          end
         end
         tree
+      end
+
+      def kept(path, what, none)
+        @running.dig(*path) or raise Config::Error, "#{what}: #{Config::MASK} is the mask, and #{none} to keep"
       end
 
       def lines(v)

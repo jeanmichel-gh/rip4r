@@ -54,9 +54,11 @@ module RIP
       # (rip.md, "The daemon"); finding, what RIP::Validation found in a
       # message; neighbor, a router first heard; config, what the file or
       # an API call changed; kernel, what the kernel refused, and a
-      # refused route taken at last. rip4r-sim passes its own; overflow
-      # is always among them.
-      KINDS = %i[route finding neighbor config kernel overflow].freeze
+      # refused route taken at last; security, an interface with keys
+      # that has none to send with, or sends with its last past its
+      # lifetime (RFC 4822 5.1). rip4r-sim passes its own; overflow is
+      # always among them.
+      KINDS = %i[route finding neighbor config kernel security overflow].freeze
       BACKLOG = 2000
       MAX_QUEUE = 10_000
 

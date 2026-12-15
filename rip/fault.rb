@@ -56,6 +56,9 @@ module RIP
     # thing is wrong: seq_decreasing reaches its sequence number, past
     # the digest a receiver checks first (RFC 4822 2.3.2).
     KEY = { key_id: 1, algorithm: :md5, key: 'secret' }.freeze
+    # The route of what the peer sends before an entry that needs a
+    # history, kept apart from ROUTE.
+    BEFORE_ROUTE = '10.2.0.0/16'
 
     # Each entry: [name, description, the RFC section, a block (peer,
     # receiver) that builds the message], then options, each a key of
@@ -178,6 +181,24 @@ module RIP
       return m.encode unless a.is_a?(Auth::Crypto) && a.key_id == KEY[:key_id]
 
       SecurityAssociation.new(**KEY).sign(m, sequence: a.sequence)
+    end
+
+    # What the peer sends before an entry, so the receiver has heard what
+    # the entry's context says it has: a message signed with KEY at each
+    # last sequence number, carrying BEFORE_ROUTE. Octets, in order.
+    def before(name)
+      (entry(name)[:context][:last_sequence] || {}).map do |key_id, sequence|
+        m = Message.new(command: :response, entries: [{ prefix: BEFORE_ROUTE, metric: 1 }])
+        SecurityAssociation.new(**KEY, key_id: key_id).sign(m, sequence: sequence)
+      end
+    end
+
+    # The receiver's keys, as a file gives them, for an entry whose
+    # receiver has keys: KEY.
+    def keys(name)
+      return nil unless entry(name)[:context][:auth] == :crypto
+
+      { KEY[:key_id].to_s => { 'algorithm' => KEY[:algorithm].to_s, 'key' => KEY[:key] } }
     end
 
     # What Validation is told about the receiver of an entry, as

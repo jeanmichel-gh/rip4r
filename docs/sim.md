@@ -56,9 +56,9 @@ fix answers 400, a state that refuses it now 409, both with
 
 | Path | Does |
 | --- | --- |
-| `POST /api/send` | one message: `command`, `version`, `must_be_zero`, `entries` and `auth`, or raw `octets` in hex; to `to` (224.0.0.9) and `port`, from `source` and `source_port`, with `ttl` |
-| `POST /api/fault` | one catalog entry (`case`), to `to` (224.0.0.9), from the port and source the entry says; answers its finding, what the RFC expects, the section, and what the receiver must be set to (`receiver`) |
-| `POST /api/neighbor` | a well behaved neighbor on the interface, advertising `routes`, with its `timers` and the interface's `cost`, `send`, `receive`, `split_horizon` and `password`; with `behaviour`, on that script from the start |
+| `POST /api/send` | one message: `command`, `version`, `must_be_zero`, `entries`, and `auth` or `sign`, or raw `octets` in hex; to `to` (224.0.0.9) and `port`, from `source` and `source_port`, with `ttl` |
+| `POST /api/fault` | one catalog entry (`case`), to `to` (224.0.0.9), from the port and source the entry says; answers its finding, what the RFC expects, the section, what the receiver must be set to (`receiver`), and for a keyed entry the receiver's `keys` |
+| `POST /api/neighbor` | a well behaved neighbor on the interface, advertising `routes`, with its `timers` and the interface's `cost`, `send`, `receive`, `split_horizon`, and `password` or `keys`; with `behaviour`, on that script from the start |
 | `POST /api/behave` | switch the running neighbor to a script (`name`, `after`, `period`, `prefix`, `metric`) |
 | `POST /api/routes` | `add` routes to what the neighbor advertises, or change their metric and tag, and `withdraw` prefixes |
 | `POST /api/stop` | end the script and the neighbor; with `script` true, the script only |
@@ -79,6 +79,43 @@ curl -s -H "$H" -d '{"case":"source_not_connected"}' 127.0.0.1:8080/api/fault
 curl -s -H "$H" -d '{"name":"poison","after":0}' 127.0.0.1:8080/api/behave
 curl -s 127.0.0.1:8080/api/status
 ```
+
+### Keyed digests
+
+The neighbor's `keys` are `rip4rd`'s, a mapping of Key IDs (RFC 4822):
+
+```json
+{
+  "routes": ["10.5.0.0/16"],
+  "keys": {
+    "1": { "algorithm": "md5", "key": "secret", "send_until": "2026-12-31T00:00:00Z" },
+    "2": { "algorithm": "sha256", "key": "newer", "send_from": "2026-12-30T00:00:00Z" }
+  }
+}
+```
+
+It signs what it sends with them, and checks what it hears, as
+`rip4rd` does; `status` shows their Key IDs and algorithms, never a
+key. A `poison` script signs its poisoned message again, since the
+digest covers the metrics.
+
+`send` with `sign` signs a message made from its fields: an object of
+`key_id` (1 by default), `algorithm`, `key` and `sequence` (0 by
+default). With a wrong key it is a digest the receiver must refuse:
+
+```json
+{
+  "to": "10.0.12.1",
+  "entries": [{ "prefix": "10.6.0.0/16", "metric": 1 }],
+  "sign": { "key_id": 1, "algorithm": "md5", "key": "secret", "sequence": 3 }
+}
+```
+
+The catalog's keyed entries are signed with its own test key,
+`RIP::Fault::KEY`: keyed MD5, Key ID 1, `secret`, which `fault`'s answer
+gives as `keys` for the receiver. `seq_decreasing` is sent after a
+message signed at sequence 10, carrying 10.2.0.0/16, so the receiver
+has a last sequence number to fall below; `sent` counts both.
 
 ## The behaviours
 
@@ -103,5 +140,6 @@ What RFC 2453 expects of the receiver in each case is in
 
 In `rip4rd`'s shape: `send`, `fault`, `neighbor`, `behave`, `routes`,
 `stop`, and from the neighbor's Router, `route` (a route of its table
-added, changed, down or gone) and `finding` (what it found in what it
-heard); `overflow` when a reader falls behind.
+added, changed, down or gone), `finding` (what it found in what it
+heard) and `security` (no key to send with yet, or the last used past
+its lifetime); `overflow` when a reader falls behind.

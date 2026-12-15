@@ -39,9 +39,6 @@ class Faults_Test < Test::Unit::TestCase
   }.freeze
 
   CONNECTED = '10.0.12.0/24'
-  # The route of what the peer sent before an entry, when the entry
-  # needs a history: seq_decreasing's last sequence number.
-  BEFORE = '10.9.0.0/16'
 
   def router(entry, policy: :rfc)
     @s = Runtime::Scheduler.new(Runtime::ManualClock.new)
@@ -50,23 +47,18 @@ class Faults_Test < Test::Unit::TestCase
     options = {}
     options[:receive] = ctx[:receive] if ctx[:receive]
     options[:password] = ctx[:password] if ctx[:auth] == :password
-    options[:keys] = [Fault::KEY] if ctx[:auth] == :crypto
+    options[:keys] = KeyChain.options(Fault.keys(entry[:name])) if ctx[:auth] == :crypto
     r.add_interface('e1', address: Fault::RECEIVER, **options)
-    before(r, ctx)
+    before(r, entry[:name])
     @findings = []
     r.on_event { |type, data| @findings << data[:finding].name if type == :finding }
     r
   end
 
-  # What the entry's context says the receiver heard before: a message
-  # signed with Fault::KEY at each last sequence number, so the peer has
-  # a route in service.
-  def before(r, ctx)
-    (ctx[:last_sequence] || {}).each do |key_id, sequence|
-      sa = SecurityAssociation.new(**Fault::KEY, key_id: key_id)
-      m = Message.new(command: :response, entries: [{ prefix: BEFORE, metric: 1 }])
-      r.receive(Message.new(sa.sign(m, sequence: sequence)), interface: 'e1', source: Fault::PEER)
-    end
+  # What the entry's context says the receiver heard before, so the
+  # peer has a route in service.
+  def before(r, name)
+    Fault.before(name).each { r.receive(Message.new(_1), interface: 'e1', source: Fault::PEER) }
   end
 
   # Sends the entry to the router, as the wire gives it.
@@ -94,7 +86,7 @@ class Faults_Test < Test::Unit::TestCase
       assert_equal [e[:name]], @findings, e[:name]
       case e[:action]
       when :discard
-        assert_equal({}, learned(r).except(BEFORE), e[:name])
+        assert_equal({}, learned(r).except(Fault::BEFORE_ROUTE), e[:name])
         assert_equal 1, r.counters[:discarded], e[:name]
       when :ignore_entry
         assert_equal({ Fault::ROUTE => Fault::PEER }, learned(r), e[:name])

@@ -118,7 +118,9 @@ module RIP
         was = @config.interfaces
         now = config.interfaces
         gone = was.keys - now.keys
-        moved = (was.keys & now.keys).reject { was[_1] == now[_1] }
+        changed = (was.keys & now.keys).reject { was[_1] == now[_1] }
+        # Keys alone change in place: a rollover keeps the interface up.
+        rekeyed, moved = changed.partition { was[_1].except(:keys) == now[_1].except(:keys) }
         warnings = gone.map { "#{_1} leaves RIP: the routes learned on it are deleted" } +
                    moved.map do |n|
                      keys = (was[n].keys | now[n].keys).reject { was[n][_1] == now[n][_1] }
@@ -128,6 +130,7 @@ module RIP
         return { errors: errors, warnings: warnings } if check || !errors.empty?
 
         (gone + moved).each { leave(_1) }
+        rekeyed.each { @router.rekey(_1, now[_1][:keys]) if @router.interfaces.key?(_1) }
         @config = config
         (moved + (now.keys - was.keys)).each { bring_up(_1, now[_1]) }
         routes = config.redistribute.to_h { [_1[:prefix], _1] }
@@ -338,6 +341,8 @@ module RIP
       def publish(type, data)
         if type == :finding
           finding(data)
+        elsif type == :security
+          security(data)
         else
           route(type, data)
           @writer&.event(type, data)
@@ -352,6 +357,17 @@ module RIP
         @events.publish(:finding, "#{f.name} from #{data[:source]} on #{data[:interface]}: #{f.reason}",
                         level: :warn, peer: data[:source],
                         data: { finding: f.name, action: f.action, entry: f.entry, interface: data[:interface] }.compact)
+      end
+
+      # RFC 4822 5.1 (2) MUST log the last key's expiry, with the
+      # interface and Key ID; the time is the event's.
+      def security(d)
+        text = if d[:kind] == :last_key_expired
+                 "the last key of #{d[:interface]}, Key ID #{d[:key_id]}, expired: sent with still (RFC 4822 5.1)"
+               else
+                 "#{d[:interface]} has no key to send with yet: nothing sent on it"
+               end
+        @events.publish(:security, text, level: :warn, data: d)
       end
 
       def route(type, d)

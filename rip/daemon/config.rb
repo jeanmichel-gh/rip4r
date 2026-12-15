@@ -39,6 +39,15 @@ module RIP
     #       receive: both            # rip1, rip2, both or none
     #       split_horizon: poisoned_reverse   # none, simple or poisoned_reverse
     #       password: secret         # simple password authentication
+    #       keys:                    # or keyed digests (RFC 4822), by Key ID
+    #         1:
+    #           algorithm: md5       # md5, sha1, sha256, sha384 or sha512
+    #           key: secret          # md5: 16 octets at most
+    #           send_until: "2026-12-31T00:00:00Z"    # lifetimes, each
+    #         2:                     # optional: send_from, send_until,
+    #           algorithm: sha256    # accept_from, accept_until
+    #           key: newer
+    #           send_from: "2026-12-30T00:00:00Z"
     #   timers:                      # seconds: RFC 2453 3.8's by default
     #     update: 30
     #     timeout: 180
@@ -58,7 +67,7 @@ module RIP
       class Error < StandardError; end
 
       TOP = %w[socket interfaces timers halfway policy redistribute kernel].freeze
-      INTERFACE = %w[address cost send receive split_horizon password].freeze
+      INTERFACE = %w[address cost send receive split_horizon password keys].freeze
       TIMERS = %w[update timeout garbage].freeze
       ROUTE = %w[prefix metric tag].freeze
       KERNEL = { install: true, metric: 120, protocol: 189, table: 254 }.freeze
@@ -82,7 +91,7 @@ module RIP
       attr_reader :socket, :interfaces, :timers, :halfway, :policy, :redistribute, :kernel
 
       def self.load(path)
-        new(YAML.safe_load(File.read(path), filename: path) || {})
+        new(YAML.safe_load(File.read(path), filename: path, permitted_classes: [Time]) || {})
       rescue Psych::SyntaxError, SystemCallError => e
         raise Error, e.message
       end
@@ -120,7 +129,9 @@ module RIP
       # what config.* edits. Config.new(tree) is this Config again.
       def tree
         t = { 'socket' => @socket }
-        t['interfaces'] = @interfaces.to_h { |n, o| [n, o.to_h { [_1.to_s, _2.is_a?(Symbol) ? _2.to_s : _2] }] }
+        t['interfaces'] = @interfaces.to_h do |n, o|
+          [n, o.to_h { |k, v| [k.to_s, k == :keys ? key_tree(v) : (v.is_a?(Symbol) ? v.to_s : v)] }]
+        end
         t['timers'] = @timers.to_h { [_1.to_s, _2] }
         t['halfway'] = @halfway
         t['policy'] = @policy.to_s
@@ -129,10 +140,17 @@ module RIP
         t
       end
 
-      # show.configuration: the file, each password masked.
+      # show.configuration: the file, each password and key masked.
       def shown
-        to_hash.merge(interfaces: @interfaces.transform_values { _1.key?(:password) ? _1.merge(password: MASK) : _1 })
+        to_hash.merge(interfaces: @interfaces.transform_values do |o|
+          o = o.merge(password: MASK) if o.key?(:password)
+          o = o.merge(keys: key_tree(o[:keys]).transform_values { _1.merge('key' => MASK) }) if o.key?(:keys)
+          o
+        end)
       end
+
+      # An interface's keys as the file has them.
+      def key_tree(keys) = KeyChain.tree(keys)
 
       private
 
@@ -148,6 +166,7 @@ module RIP
           o[:cost] = whole("interface #{name} cost", i['cost']) if i.key?('cost')
           %w[send receive split_horizon].each { |k| o[k.to_sym] = i[k].to_s.to_sym if i.key?(k) }
           o[:password] = i['password'].to_s if i.key?('password')
+          o[:keys] = keys_of(name, i['keys']) if i.key?('keys')
           begin
             Router::Interface.new(name.to_s, **o)
           rescue ArgumentError => e
@@ -155,6 +174,13 @@ module RIP
           end
           [name.to_s, o]
         end
+      end
+
+      # The keys of an interface, by Key ID: what Router::Interface takes.
+      def keys_of(name, h)
+        KeyChain.options(h)
+      rescue ArgumentError => e
+        raise Error, "interface #{name} #{e.message}"
       end
 
       def timers_of(h)

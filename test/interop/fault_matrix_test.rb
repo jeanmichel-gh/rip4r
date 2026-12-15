@@ -118,16 +118,16 @@ class FaultMatrix_Test < Test::Unit::TestCase
   # A fresh rip4rd set up as the entry asks, one message, and what it did.
   def measure(e)
     return { not_run: "RIPng is rip.md's step 9" } if e && e[:ripng]
-    return { not_run: "keyed digests are rip.md's step 6" } if e && e[:context][:auth] == :crypto
 
-    start(e ? e[:context] : {})
+    start(e ? e[:context] : {}, e && RIP::Fault.keys(e[:name]))
     before = counters
     answer = if e
                post('s', '/api/fault', 'case' => e[:name].to_s, 'to' => R)
              else
                post('s', '/api/send', 'to' => R, 'entries' => [{ 'prefix' => ROUTE, 'metric' => 1 }])
              end
-    received = time_to(ARRIVAL) { counters['received'].to_i > before['received'].to_i }
+    # A keyed entry's history comes first: all that was sent arrives.
+    received = time_to(ARRIVAL) { counters['received'].to_i >= before['received'].to_i + answer['sent'].to_i }
     return { received: false } unless received
 
     after = counters
@@ -136,10 +136,11 @@ class FaultMatrix_Test < Test::Unit::TestCase
       found: n.fetch('bad_messages', {}).keys + n.fetch('bad_entries', {}).keys }
   end
 
-  def start(context)
+  def start(context, keys = nil)
     iface = { 'address' => "#{R}/24" }
     iface['receive'] = context[:receive].to_s if context[:receive]
     iface['password'] = context[:password] if context[:password]
+    iface['keys'] = keys if keys
     @lab.stop_rip4rd('r')
     @lab.ip('r', 'route flush proto 189')
     @lab.rip4rd('r', 'interfaces' => { 'eth1' => iface })
@@ -148,7 +149,10 @@ class FaultMatrix_Test < Test::Unit::TestCase
 
   # The routes rip4rd learned, each with its gateway in the kernel.
   def learned
-    table = @lab.call('r', 'show.routes').select { _1['from'] && _1['metric'] < RIP::Router::INFINITY }
+    # A keyed entry's history route is not the entry's.
+    table = @lab.call('r', 'show.routes').select do
+      _1['from'] && _1['metric'] < RIP::Router::INFINITY && _1['prefix'] != RIP::Fault::BEFORE_ROUTE
+    end
     eventually(3, 'the learned routes in the kernel') do
       kernel = @lab.rip_routes('r').to_h { [_1[0], _1[3]] }
       table.to_h { [_1['prefix'], kernel[_1['prefix']]] } if table.all? { kernel.key?(_1['prefix']) }
