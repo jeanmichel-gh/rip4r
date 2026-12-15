@@ -383,10 +383,11 @@ own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
 `test/interop/daemon_test.rb`, `kernel_test.rb`, `links_test.rb`,
-`config_test.rb`, `capture_test.rb` and `sim_test.rb` need root but no
-FRR: `rip4rd` in namespaces, on port 520, with the kernel, with links
-that fail, with commits, captured live (tcpdump too), and against
-`rip4r-sim`, 3 to 30 s each. They run on ospflab with the profile loaded, and alone:
+`config_test.rb`, `capture_test.rb`, `sim_test.rb` and
+`fault_matrix_test.rb` need root but no FRR: `rip4rd` in namespaces, on
+port 520, with the kernel, with links that fail, with commits, captured
+live (tcpdump too), and against `rip4r-sim`, 3 to 30 s each; the fault
+matrix about 90 s. They run on ospflab with the profile loaded, and alone:
 
 ```sh
 sudo env "PATH=$PATH" bundle exec ruby -I. test/interop/kernel_test.rb
@@ -473,7 +474,7 @@ pull request with its tests, into `develop-rip4r`.
 | 2. `Router` on a manual clock: the table, input and output, timers, triggered updates, split horizon | Built, #3 |
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
-| 5. `rip4r-sim` and the fault matrix against `rip4rd` | In two parts, below; 5a built, #16 |
+| 5. `rip4r-sim` and the fault matrix against `rip4rd` | In two parts, below; 5a built, #16; 5b opened as #17 |
 | 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | Not started |
 | `develop-rip4r` into `master` | After step 6 |
 | 7. routescope: the integration, then its views | Waits for the merge into `master` |
@@ -508,7 +509,7 @@ matrix it runs.
 | Part | What | Status |
 | --- | --- | --- |
 | 5a | `rip4r-sim`: crafted messages, catalog faults, a neighbor with routes and scripts, its HTTP API and program, `docs/sim.md` | Built, #16 |
-| 5b | The fault matrix: every catalog entry and behaviour against `rip4rd` in namespaces, `docs/fault-matrix.md` held by a unit test | Not started |
+| 5b | The fault matrix: every catalog entry and behaviour against `rip4rd` in namespaces, `docs/fault-matrix.md` held by a unit test | Built, #17 |
 
 ### Step 2, as built
 
@@ -813,6 +814,38 @@ Each has a test in `test/unit/sim/`, `test/functional/sim_test.rb`,
   one manual clock. `Rip4rdLab#rip4r_sim` starts the sim in a
   namespace, and `sim` calls its API from inside it.
 
+### Step 5b, as built
+
+- `test/interop/fault_matrix_test.rb` sends every entry of
+  `RIP::Fault::CATALOG`, and a correct response as the control, to a
+  fresh `rip4rd` set up as the entry asks, and reads its counters, the
+  findings it named on the sender and its kernel. `rip4rd` must do what
+  the RFC expects, and name the entry's finding. The RIPng entries wait
+  for step 9 and the keyed digests for step 6: "not run". With
+  `RIP4R_MATRIX_DOC` it writes `docs/fault-matrix.md`;
+  `test/unit/docs/fault_matrix_test.rb` fails when the catalog or the
+  behaviours gain or lose a row there, or a cell differs from the RFC.
+  `test/support/fault_matrix.rb` holds the words and the rendering.
+- `source_is_own` is "not received": the receiver's kernel drops a
+  message from its own address before `rip4rd` reads it (5a).
+- It runs each of `RIP::Behaviour`'s scripts over the wire, rip4r-sim
+  on both of `rip4rd`'s links, timers 5, 15 and 10 s. Measured: a
+  route of a silent neighbor goes to 16 after 15.1 s and is gone 10.0 s
+  later; poison takes it in 0.2 s and its repeats leave the 10 s; a
+  route back from a neighbor without split horizon is never taken once
+  the poison went through; with the 3.9.2 heuristic an equal route
+  replaces a quiet one 8.6 s after it went quiet, without going to 16;
+  a storm of 37 updates in 3 s leaves the route as it is.
+- `storm` reads its own route through the storm, not `rip4rd`'s count
+  of triggered updates: two runs in four counted one, for the previous
+  script's route timing out after its neighbor stopped.
+- `flap` over the wire: s is a correct router, so its own triggered
+  updates are held 1 to 5 s, and a withdrawal and a give-back 0.5 s
+  apart can merge in s before they leave; a first run saw no change at
+  `rip4rd`. So the period is 2.5 s, and the cell counts the changes
+  `rip4rd` saw against its triggered updates. The 1 to 5 s itself is
+  held on a manual clock by `test/functional/behaviours_test.rb`.
+
 ### The develop-rip4r branch, as it goes
 
 - 2026-12-14: `develop-rip4r` cut from `master`'s first commit.
@@ -856,3 +889,6 @@ Each has a test in `test/unit/sim/`, `test/functional/sim_test.rb`,
 - 2026-12-14: #15 merged (fe0d48b), its push run green. Step 4 is built.
 - 2026-12-14: step 5 split in two, as bfd4r's; 5a, `rip4r-sim`, opened
   as #16 into `develop-rip4r`.
+- 2026-12-15: #16 merged (7a10015), its push run green.
+- 2026-12-15: step 5b, the fault matrix against `rip4rd`, opened as #17
+  into `develop-rip4r`.
