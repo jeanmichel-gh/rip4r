@@ -1,0 +1,51 @@
+{
+  "note": "Our own encoding, made by RIP::SecurityAssociation#sign on 2026-12-15 and recorded as unverified: no peer we have speaks HMAC-SHA (FRR 10.7.1 has text and md5 only). A ripd with HMAC-SHA, or another RFC 4822 implementation, verifying these would verify them (rip.md, step 6). Keyed MD5 is also checked against FRR 10.7.1 recordings, test/fixtures/frr-md5*.pcap, in test/unit/security_association_test.rb.",
+  "message": {
+    "command": "response",
+    "version": 2,
+    "entries": [
+      {
+        "prefix": "10.1.0.0/16",
+        "metric": 1
+      },
+      {
+        "prefix": "10.2.0.0/16",
+        "metric": 3,
+        "tag": 7
+      }
+    ]
+  },
+  "sequence": 42,
+  "cases": [
+    {
+      "algorithm": "md5",
+      "key_id": 1,
+      "key": "secret",
+      "octets": "02020000ffff0003004001100000002a0000000000000000000200000a010000ffff00000000000000000001000200070a020000ffff00000000000000000003ffff0001f49a68b535940f0c42adfd4065187f11"
+    },
+    {
+      "algorithm": "sha1",
+      "key_id": 2,
+      "key": "a 20 octet sha1 key!",
+      "octets": "02020000ffff0003004002140000002a0000000000000000000200000a010000ffff00000000000000000001000200070a020000ffff00000000000000000003ffff00010f224f1d9fed9752403e57ad419227784dad7436"
+    },
+    {
+      "algorithm": "sha256",
+      "key_id": 3,
+      "key": "short",
+      "octets": "02020000ffff0003004003200000002a0000000000000000000200000a010000ffff00000000000000000001000200070a020000ffff00000000000000000003ffff0001d125249f1c7bccf0c66ddd8a984f0ff955e77092a21dd5723776a079c247271e"
+    },
+    {
+      "algorithm": "sha384",
+      "key_id": 4,
+      "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "octets": "02020000ffff0003004004300000002a0000000000000000000200000a010000ffff00000000000000000001000200070a020000ffff00000000000000000003ffff00014da66c1d11bcf7c7ad7517ba98a1f57353cce6a7e557602b606f39c2aa89b8b117be79f2416777cd7884cd59cb0aa3dd"
+    },
+    {
+      "algorithm": "sha512",
+      "key_id": 5,
+      "key": "a key of thirty two octets, yes.",
+      "octets": "02020000ffff0003004005400000002a0000000000000000000200000a010000ffff00000000000000000001000200070a020000ffff00000000000000000003ffff0001cd234bcea121300764544fd33951b10b4c09342adb1c89f9a51575f1e2320ee01e6ac87739fc758ee5057df4394b5f37eae0b2464a688be0390df50c83c6495a"
+    }
+  ]
+}
