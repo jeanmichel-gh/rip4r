@@ -175,6 +175,16 @@ module RIP
         h
       end
 
+      # New keys, in place (RFC 4822 3.1: "Manual deletion of active
+      # Security Associations MUST be supported"): a rollover does not take
+      # the interface down. nil takes them all away.
+      def rekey(keys)
+        keys = keys.nil? || keys.is_a?(KeyChain) ? keys : KeyChain.new(keys)
+        raise ArgumentError, "interface #{@name}: a password or keys, not both" if @password && keys
+
+        @keys = keys
+      end
+
       # What Validation.check is told: :password, :crypto or nil.
       def auth
         (@password && :password) || (@keys && :crypto)
@@ -244,6 +254,22 @@ module RIP
 
     def to_hash
       { interfaces: @interfaces.values.map(&:to_hash), routes: routes.map(&:to_hash), counters: @counters.dup }
+    end
+
+    # message as the interface would send it: signed, with the next
+    # sequence number, when it has keys; nil when it has none to send
+    # with. For what rewrites a message the Router made, as a behaviour
+    # script does: the digest must cover what goes out.
+    def sign(interface, message)
+      signed(@interfaces.fetch(interface) { raise ArgumentError, "no interface #{interface}" }, message)
+    end
+
+    # An interface's keys changed in place (Interface#rekey). The
+    # sequence numbers sent and received go on: a Key ID kept keeps its
+    # count.
+    def rekey(name, keys)
+      @interfaces.fetch(name) { raise ArgumentError, "no interface #{name}" }.rekey(keys)
+      @said.delete(name)
     end
 
     # An interface, and its network as a connected route at its cost

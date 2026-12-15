@@ -195,6 +195,64 @@ module RIP
 
     def each(&) = @associations.each(&)
 
+    # What a file or an API body gives: a mapping of Key IDs, each a
+    # mapping of these, the lifetimes as ISO 8601 times with their zone.
+    FIELDS = %w[algorithm key send_from send_until accept_from accept_until].freeze
+    LIFETIMES = %w[send_from send_until accept_from accept_until].freeze
+
+    # The keywords of each association a mapping of Key IDs gives, checked
+    # as a KeyChain checks them. ArgumentError names the Key ID.
+    #
+    #   KeyChain.options('1' => { 'algorithm' => 'md5', 'key' => 'secret' })
+    #   # => [{ key_id: 1, algorithm: :md5, key: 'secret' }]
+    def self.options(tree)
+      raise ArgumentError, 'keys: a mapping of Key IDs' unless tree.is_a?(Hash) && !tree.empty?
+
+      list = tree.map do |id, fields|
+        what = "key #{id}"
+        raise ArgumentError, "#{what}: not a mapping" unless fields.is_a?(Hash)
+
+        fields = fields.transform_keys(&:to_s)
+        unknown = fields.keys - FIELDS
+        raise ArgumentError, "#{what}: unknown #{unknown.join(', ')}; it takes #{FIELDS.join(', ')}" unless unknown.empty?
+        raise ArgumentError, "#{what} needs a key" unless fields.key?('key')
+
+        o = { key_id: key_id(id), algorithm: fields['algorithm'].to_s.to_sym, key: fields['key'].to_s }
+        LIFETIMES.each { |l| o[l.to_sym] = time("#{what} #{l}", fields[l]) if fields.key?(l) }
+        SecurityAssociation.new(**o)
+        o
+      rescue ArgumentError => e
+        raise ArgumentError, e.message.start_with?(what) ? e.message : "#{what}: #{e.message}"
+      end
+      new(list)
+      list
+    end
+
+    # The other way: the mapping of Key IDs, the lifetimes as times. The
+    # key is in it: what shows it masks it.
+    def self.tree(options)
+      options.to_h do |o|
+        h = { 'algorithm' => o[:algorithm].to_s, 'key' => o[:key] }
+        LIFETIMES.each { |l| h[l] = o[l.to_sym].getutc.iso8601 if o[l.to_sym] }
+        [o[:key_id].to_s, h]
+      end
+    end
+
+    def self.key_id(id)
+      Integer(id.to_s, 10)
+    rescue ArgumentError
+      raise ArgumentError, 'a Key ID is a whole number, 0 to 255'
+    end
+
+    def self.time(what, v)
+      return v.getutc if v.is_a?(Time)
+
+      Time.iso8601(v.to_s)
+    rescue ArgumentError
+      raise ArgumentError, "#{what} #{v.inspect} is not a time with its zone, as 2026-12-15T00:00:00Z"
+    end
+    private_class_method :key_id, :time
+
     # The association to send with at a time, and whether it is used past
     # its lifetime. Of those valid, the one whose sending began last, so a
     # new key takes over once its lifetime begins (3.2); on a tie, the

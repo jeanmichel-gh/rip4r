@@ -147,16 +147,23 @@ module RIP
       return if @silent
 
       send = poisoned(send) if @poison
+      return unless send
+
       @senders.each { |s| s.call(send) }
     end
 
+    # With keys the Router signed the message; the poisoned one is signed
+    # again, since the digest covers the metrics.
     def poisoned(send)
       m = send.message
       return send unless m.response?
 
       h = m.to_hash
       h[:entries] = h[:entries].map { _1.merge(metric: Router::INFINITY) }
-      Router::Send.new(send.interface, send.to, send.port, m.class.new(h))
+      return Router::Send.new(send.interface, send.to, send.port, m.class.new(h)) unless m.auth.is_a?(Auth::Crypto)
+
+      signed = @router.sign(send.interface, m.class.new(h.merge(auth: { type: :crypto })))
+      signed && Router::Send.new(send.interface, send.to, send.port, signed)
     end
 
     def at(t, &block)

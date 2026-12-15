@@ -49,8 +49,8 @@ cell in bold differs from what the RFC expects.
 | `auth_unexpected` | a password, to an interface with no authentication | discard (2453 5.2) | discarded; found: auth_unexpected |
 | `auth_missing` | no authentication, to an interface with a password | discard (2453 5.2) | discarded; found: auth_missing |
 | `auth_failed` | the password "wrong", to an interface whose password is "secret" | discard (2453 5.2, 4822 2.3.2) | discarded; found: auth_failed |
-| `key_id_unknown` | a keyed digest of Key ID 2, to an interface with Key ID 1 only | discard (4822 2.3.2) | not run: keyed digests are rip.md's step 6 |
-| `seq_decreasing` | sequence number 5 after 10, Key ID 1 | discard (4822 2.3.2) | not run: keyed digests are rip.md's step 6 |
+| `key_id_unknown` | a keyed digest of Key ID 2, to an interface with Key ID 1 only | discard (4822 2.3.2) | discarded; found: key_id_unknown |
+| `seq_decreasing` | sequence number 5 after 10, Key ID 1 | discard (4822 2.3.2) | discarded; found: seq_decreasing |
 | `not_from_rip_port` | a response from port 1520 | discard (2453 3.9.2) | discarded; found: not_from_rip_port |
 | `source_not_connected` | a response from 10.9.9.2, off the receiving interface's network | discard (2453 3.9.2) | discarded; found: source_not_connected |
 | `source_is_own` | a response from the receiver's own address | discard (2453 3.9.2) | not received: the kernel dropped it |
@@ -77,9 +77,9 @@ is what rip4rd did over the wire, timed from the script's first act.
 
 | Script | It | We expect | rip4rd |
 | --- | --- | --- | --- |
-| `silent` | stops sending | its routes time out after 180 s, are sent with metric 16, and go 120 s later (2453 3.8) | metric 16 and out of the kernel after 15.1 s, gone 10.0 s later (timeout 15 s, garbage 10 s) |
-| `poison` | sends every route with metric 16, again and again | each route it gave us starts deletion at once and leaves the kernel; the repeats leave the deadline as it is (2453 3.8, 3.9.2) | metric 16 and out of the kernel after 0.2 s, gone 10.0 s later, with poison every 2 s (garbage 10 s) |
+| `silent` | stops sending | its routes time out after 180 s, are sent with metric 16, and go 120 s later (2453 3.8) | metric 16 and out of the kernel after 15.0 s, gone 10.0 s later (timeout 15 s, garbage 10 s) |
+| `poison` | sends every route with metric 16, again and again | each route it gave us starts deletion at once and leaves the kernel; the repeats leave the deadline as it is (2453 3.8, 3.9.2) | metric 16 and out of the kernel after 0.5 s, gone 10.1 s later, with poison every 2 s (garbage 10 s) |
 | `no_split_horizon` | sends our routes back to us, with a real metric | when our route fails and our poison is lost, we adopt its advertisement; our poisoned reverse breaks the loop at once, simple split horizon only at its timeout, and with split horizon off on our side too the two count to infinity (2453 3.4.2, 3.4.3) | after t withdrew it and it went to metric 16: s's route back never taken in 10 s (our split horizon: poisoned reverse) |
-| `flap` | withdraws and gives back a route every few seconds | triggered updates held to one per 1 to 5 s (2453 3.10.1) | 6 changes in 15 s, 4 seen by rip4rd; triggered updates: 3 sent, 1 left to the regular update |
-| `equal_metric` | sends a route at the metric we already have, while our next hop goes quiet | we switch once our route is halfway to its timeout (2453 3.9.2) | kept s's route while s talked; took t's 8.6 s after s went quiet, without metric 16 first (timeout 15 s) |
-| `storm` | sends a full update every 100 ms | our routes stay as they are, and the inputs are counted (2453 3.9) | 37 messages in 3 s counted; 10.16.0.0/16 kept at metric 2 via 10.0.12.2 throughout |
+| `flap` | withdraws and gives back a route every few seconds | triggered updates held to one per 1 to 5 s (2453 3.10.1) | 6 changes in 15 s, 6 seen by rip4rd; triggered updates: 3 sent, 3 left to the regular update |
+| `equal_metric` | sends a route at the metric we already have, while our next hop goes quiet | we switch once our route is halfway to its timeout (2453 3.9.2) | kept s's route while s talked; took t's 8.8 s after s went quiet, without metric 16 first (timeout 15 s) |
+| `storm` | sends a full update every 100 ms | our routes stay as they are, and the inputs are counted (2453 3.9) | 33 messages in 3 s counted; 10.16.0.0/16 kept at metric 2 via 10.0.12.2 throughout |

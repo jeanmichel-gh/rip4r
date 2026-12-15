@@ -32,9 +32,6 @@ class Sim_Test < Test::Unit::TestCase
   include RIP
 
   ETH1 = { 'eth1' => { 'address' => '10.0.12.1/24' } }.freeze
-  # The entries only rip.md's later steps let a Core meet, as in
-  # faults_test.rb.
-  LATER = %i[key_id_unknown seq_decreasing].freeze
 
   def pair(file = {}, timers: { 'update' => 5, 'timeout' => 15, 'garbage' => 10 })
     @p = SimPair.new(core: { 'interfaces' => ETH1, 'timers' => timers }.merge(file))
@@ -76,12 +73,13 @@ class Sim_Test < Test::Unit::TestCase
   # Core finds what the entry is named for.
   def test_each_fault_is_found_by_the_core
     Fault.catalog.each do |e|
-      next if e[:ripng] || LATER.include?(e[:name])
+      next if e[:ripng]
 
       ctx = e[:context]
       iface = { 'address' => '10.0.12.1/24' }
       iface['receive'] = ctx[:receive].to_s if ctx[:receive]
       iface['password'] = ctx[:password] if ctx[:auth] == :password
+      iface['keys'] = Fault.keys(e[:name]) if ctx[:auth] == :crypto
       pair({ 'interfaces' => { 'eth1' => iface } })
       body = { 'case' => e[:name].to_s }
       body['to'] = SimPair::CORE if ctx[:source] == :receiver
@@ -92,6 +90,55 @@ class Sim_Test < Test::Unit::TestCase
       assert_equal [e[:name]], found, e[:name]
       assert_equal({ e[:name] => 1 }, sim.sent[:fault])
     end
+  end
+
+  KEYS = { '1' => { 'algorithm' => 'sha256', 'key' => 'shared' } }.freeze
+
+  def keyed_pair
+    pair({ 'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24', 'keys' => KEYS } },
+           'redistribute' => [{ 'prefix' => '10.9.0.0/16', 'metric' => 2 }] })
+  end
+
+  # The neighbor with keys signs what it sends, and takes what the Core
+  # signs: routes both ways, nothing found.
+  def test_a_neighbor_with_keys
+    keyed_pair
+    answer = sim.act('neighbor', 'routes' => ['10.5.0.0/16'], 'keys' => KEYS, 'timers' => { 'update' => 5 })
+    assert_equal [:crypto, [{ key_id: 1, algorithm: :sha256 }]], [answer[:auth], answer[:keys]]
+    @p.advance(6)
+    assert_equal 2, @p.core_route('10.5.0.0/16')&.dig(:metric)
+    assert_equal 3, sim.status[:neighbor][:routes].find { _1[:prefix] == '10.9.0.0/16' }&.dig(:metric)
+    assert_empty @p.core_events(:finding)
+    assert_not_include JSON.generate([sim.status, sim.events_since({})]), 'shared'
+    e = assert_raise(Sim::Refused) { pair; sim.act('neighbor', 'keys' => { '1' => { 'algorithm' => 'md4', 'key' => 'k' } }) }
+    assert_match(/key 1: algorithm/, e.message)
+  end
+
+  # poison with keys: the poisoned message is signed again, so the Core
+  # takes metric 16 and finds nothing.
+  def test_poison_with_keys
+    keyed_pair
+    sim.act('neighbor', 'routes' => ['10.5.0.0/16'], 'keys' => KEYS, 'timers' => { 'update' => 5 })
+    @p.advance(6)
+    sim.act('behave', 'name' => 'poison', 'after' => 0.5)
+    @p.advance(7)
+    assert_equal 16, @p.core_route('10.5.0.0/16')[:metric]
+    assert_empty @p.core_events(:finding)
+  end
+
+  # send with sign: a message from fields signed with the key given; a
+  # wrong key is the Core's auth_failed.
+  def test_send_signed
+    keyed_pair
+    body = { 'entries' => [{ 'prefix' => '10.6.0.0/16', 'metric' => 1 }], 'to' => SimPair::CORE }
+    sim.act('send', body.merge('sign' => { 'key_id' => 1, 'algorithm' => 'sha256', 'key' => 'shared', 'sequence' => 3 }))
+    @p.advance(0.01)
+    assert_equal 2, @p.core_route('10.6.0.0/16')[:metric]
+    sim.act('send', body.merge('sign' => { 'key_id' => 1, 'algorithm' => 'sha256', 'key' => 'wrong', 'sequence' => 4 }))
+    @p.advance(0.01)
+    assert_equal ['auth_failed'], @p.core_events(:finding).map { _1[:data][:finding].to_s }
+    e = assert_raise(Sim::Refused) { sim.act('send', body.merge('sign' => {}, 'auth' => {})) }
+    assert_match(/auth or sign/, e.message)
   end
 
   def test_a_fault_is_sent_from_where_its_entry_says

@@ -51,17 +51,17 @@ module RIP
       GROUP = Router::MULTICAST
       # action => the body keys it takes. Unknown keys are refused by name.
       ACTIONS = {
-        'send' => %w[to port source source_port ttl octets command version must_be_zero entries auth],
+        'send' => %w[to port source source_port ttl octets command version must_be_zero entries auth sign],
         'fault' => %w[case to],
         'neighbor' => %w[routes behaviour after period prefix metric timers cost send receive split_horizon
-                         password],
+                         password keys],
         'behave' => %w[name after period prefix metric],
         'routes' => %w[add withdraw],
         'stop' => %w[script]
       }.freeze
       # The neighbor's Router: its timers, and its interface's switches.
       TIMER_KEYS = %w[update timeout garbage].freeze
-      EVENT_KINDS = %i[send fault neighbor behave routes stop route finding overflow].freeze
+      EVENT_KINDS = %i[send fault neighbor behave routes stop route finding security overflow].freeze
       # What each Validation action means for the receiver of a fault.
       EXPECT = {
         discard: 'the message is discarded, and counted',
@@ -159,8 +159,13 @@ module RIP
 
       # One message, any field, from any port and source, with any TTL.
       def do_send(b)
+        raise Refused, 'octets are sent as they are: sign takes a message from fields' if b.key?('octets') && b.key?('sign')
+        raise Refused, 'auth or sign, not both: sign makes the authentication entry' if b.key?('auth') && b.key?('sign')
+
         octets = if b.key?('octets')
                    hex(b['octets'])
+                 elsif b.key?('sign')
+                   signed(b)
                  else
                    message(b).encode
                  end
@@ -197,13 +202,18 @@ module RIP
         source = ctx[:source] == @address ? nil : ctx[:source]
         # The RIP port is the sim's own, which a test may change.
         sport = ctx[:port] == Message::PORT ? @port : ctx[:port]
+        # What the receiver must have heard first: seq_decreasing's last
+        # sequence number, signed with Fault::KEY.
+        before = Fault.before(name)
+        before.each { craft(_1, to: to, port: @port, source: source, source_port: sport) }
         craft(Fault.wire(name, peer: @address, receiver: "#{to}/#{@length}"),
               to: to, port: @port, source: source, source_port: sport)
         @sent[:fault][name] += 1
         @events.publish(:fault, "fault #{name} to #{to}", data: { to: to, case: name, action: entry[:action] })
-        { sent: 1, to: to, case: name, description: entry[:description], finding: entry[:finding],
+        { sent: 1 + before.size, to: to, case: name, description: entry[:description], finding: entry[:finding],
           action: entry[:action], expect: EXPECT.fetch(entry[:action]), rfc: entry[:rfc],
-          source: source || @address, source_port: sport, receiver: plain(entry[:context]) }
+          source: source || @address, source_port: sport, receiver: plain(entry[:context]),
+          keys: Fault.keys(name) }.compact
       end
 
       # A well behaved neighbor on the interface, advertising routes; with
@@ -313,7 +323,10 @@ module RIP
       end
 
       def router_event(type, data)
-        if type == :finding
+        if type == :security
+          @events.publish(:security, "#{data[:interface]}: #{data[:kind]}#{" (Key ID #{data[:key_id]})" if data[:key_id]}",
+                          level: :warn, data: data)
+        elsif type == :finding
           f = data[:finding]
           @events.publish(:finding, "#{f.name} from #{data[:source]}: #{f.reason}",
                           level: :warn, peer: data[:source], data: { finding: f.name, action: f.action })
@@ -350,7 +363,26 @@ module RIP
 
         r = @neighbor[:router]
         { interface: @interface, behaviour: @neighbor[:behaviour]&.name, advertised: @neighbor[:routes].values,
-          routes: r.routes.map(&:to_hash), counters: r.counters.dup, next_update: r.next_update&.round(3) }
+          routes: r.routes.map(&:to_hash), counters: r.counters.dup, next_update: r.next_update&.round(3),
+          **r.interfaces[@interface].to_hash.slice(:auth, :keys) }
+      end
+
+      # A message from a send's fields, signed as sign says: an object of
+      # key_id, algorithm, key and sequence. The sim's test key is
+      # Fault::KEY; any other key a test gives is used as given.
+      def signed(b)
+        s = b['sign']
+        raise Refused, 'sign: an object of key_id, algorithm, key and sequence' unless s.is_a?(Hash)
+
+        s = s.transform_keys(&:to_s)
+        unknown = s.keys - %w[key_id algorithm key sequence]
+        raise Refused, "sign takes key_id, algorithm, key, sequence; not #{unknown.join(', ')}" unless unknown.empty?
+
+        sa = KeyChain.options(s.fetch('key_id', 1).to_s => s.slice('algorithm', 'key')).first
+        sequence = number(s, 'sequence', 0..0xffff_ffff, 0)
+        SecurityAssociation.new(**sa).sign(message(b.merge('auth' => { 'type' => 'crypto' })), sequence: sequence)
+      rescue ArgumentError => e
+        raise Refused, "sign: #{e.message}"
       end
 
       # A message from a send's fields: a response of version 2 with no
@@ -419,6 +451,7 @@ module RIP
         o[:cost] = number(b, 'cost', 1..15, 1) if b.key?('cost')
         %w[send receive split_horizon].each { |k| o[k.to_sym] = b[k].to_s.to_sym if b.key?(k) }
         o[:password] = b['password'].to_s if b.key?('password')
+        o[:keys] = KeyChain.options(b['keys']) if b.key?('keys')
         Router::Interface.new(@interface, address: cidr, **o)
         o
       rescue ArgumentError => e
