@@ -26,6 +26,7 @@ require_relative 'entry'
 require_relative 'auth'
 require_relative 'message'
 require_relative 'validation'
+require_relative 'security_association'
 require_relative 'classful'
 
 module RIP
@@ -122,13 +123,15 @@ module RIP
     #                  broadcast with RIP-1's rules (4.3, 5.1), or :none
     #   receive        :rip1, :rip2, :both or :none (5.1)
     #   split_horizon  :none, :simple or :poisoned_reverse (3.4.3)
-    #   password       simple password authentication (5.2); keyed
-    #                  digests are rip.md's step 6
+    #   password       simple password authentication (5.2)
+    #   keys           keyed digests (RFC 4822): a KeyChain, or the
+    #                  security associations to make one of, as
+    #                  SecurityAssociations or their keywords' Hashes
     class Interface
-      attr_reader :name, :address, :length, :cost, :send, :receive, :split_horizon, :password
+      attr_reader :name, :address, :length, :cost, :send, :receive, :split_horizon, :password, :keys
 
       def initialize(name, address:, cost: 1, send: :rip2, receive: :both, split_horizon: :poisoned_reverse,
-                     password: nil)
+                     password: nil, keys: nil)
         @name = name
         @address, len = address.split('/')
         @length = Integer(len || 32)
@@ -137,7 +140,9 @@ module RIP
         @receive = check(receive, RECEIVE, :receive)
         @split_horizon = check(split_horizon, SPLIT_HORIZON, :split_horizon)
         @password = password
+        @keys = keys.nil? || keys.is_a?(KeyChain) ? keys : KeyChain.new(keys)
         raise ArgumentError, "cost #{@cost} is not 1 to 15" unless @cost.between?(1, 15)
+        raise ArgumentError, "interface #{name}: a password or keys, not both" if @password && @keys
       end
 
       def cidr
@@ -163,7 +168,16 @@ module RIP
         h = { name: @name, address: cidr, cost: @cost, send: @send, receive: @receive,
               split_horizon: @split_horizon }
         h[:auth] = :password if @password
+        if @keys
+          h[:auth] = :crypto
+          h[:keys] = @keys.to_hash
+        end
         h
+      end
+
+      # What Validation.check is told: :password, :crypto or nil.
+      def auth
+        (@password && :password) || (@keys && :crypto)
       end
 
       private
@@ -196,6 +210,13 @@ module RIP
       @listeners = []
       @counters = Hash.new(0)
       @started = false
+      # RFC 4822: the last sequence number received, by interface and
+      # sender, then Key ID (2.3.2 (7)); the next one to send, by
+      # interface and Key ID (2.2); the security events said, so each is
+      # said once (5.1).
+      @received_sequence = {}
+      @sent_sequence = Hash.new(0)
+      @said = {}
     end
 
     def on_send(&block)
@@ -298,12 +319,16 @@ module RIP
       iface = @interfaces.fetch(interface) { raise ArgumentError, "no interface #{interface}" }
       @counters[:received] += 1
       findings = Validation.check(message, port: port, source: source, connected: [iface.network],
-                                           own: own_addresses, receive: iface.receive,
-                                           auth: iface.password ? :password : nil, password: iface.password)
+                                           own: own_addresses, receive: iface.receive, **auth_context(iface, source))
       findings.each { |f| emit(:finding, { interface: interface, source: source, finding: f }) }
       if Validation.discard?(findings, @policy)
         @counters[:discarded] += 1
         return
+      end
+      # 2.3.2 (7): the last sequence number, for this association and
+      # sender, once the message is accepted.
+      if iface.keys && message.auth.is_a?(Auth::Crypto)
+        (@received_sequence[[interface, source]] ||= {})[message.auth.key_id] = message.auth.sequence
       end
 
       if message.request?
@@ -331,8 +356,67 @@ module RIP
     end
 
     def emit_send(iface, to, port, message)
+      message = signed(iface, message) or return
       @counters[:sent] += 1
       @senders.each { |s| s.call(Send.new(iface.name, to, port, message)) }
+    end
+
+    # What Validation.check is told of an interface's authentication. With
+    # keys, the Key IDs accepted now, a digest checked by the association
+    # its Key ID names alone (RFC 4822 3.2), the sender's last sequence
+    # numbers, and whether its connectivity was lost: no route from it in
+    # service (2.3.2 (6)).
+    def auth_context(iface, source)
+      case iface.auth
+      when :password then { auth: :password, password: iface.password }
+      when :crypto
+        at = wall
+        { auth: :crypto, key_ids: iface.keys.key_ids(at),
+          verify: ->(m) { iface.keys.for_receive(m.auth.key_id, at)&.verify(m.encode) || false },
+          last_sequence: @received_sequence[[iface.name, source]], lost: lost?(source) }
+      else { auth: nil }
+      end
+    end
+
+    # The time of day, from the scheduler's clock, for the lifetimes of
+    # security associations (RFC 4822 2.2: "the day and time").
+    def wall
+      @scheduler.clock.wall
+    end
+
+    def lost?(source)
+      @routes.each_value.none? { |r| r.from == source && r.metric < INFINITY }
+    end
+
+    # A version 2 message on an interface with keys, signed with the
+    # association to send with now and its next sequence number: from 0,
+    # one more each message, as a router that kept no count must start
+    # (2.3.2), and never above the field's largest (2.2: it "MUST NOT
+    # decrease"). nil, and nothing sent, when no association has begun.
+    def signed(iface, message)
+      return message unless iface.keys && message.version >= 2
+
+      sa, expired = iface.keys.for_send(wall)
+      unless sa
+        @counters[:unsigned] += 1
+        security(iface, :no_key, nil)
+        return nil
+      end
+      expired ? security(iface, :last_key_expired, sa.key_id) : @said.delete(iface.name)
+      key = [iface.name, sa.key_id]
+      sequence = @sent_sequence[key]
+      @sent_sequence[key] = [sequence + 1, 0xffff_ffff].min
+      Message.new(sa.sign(message, sequence: sequence))
+    end
+
+    # A security event, once until the interface sends with a valid key
+    # again: no association has begun, or the last one expired and is
+    # used still (RFC 4822 5.1 (2), which MUST log it).
+    def security(iface, kind, key_id)
+      return if @said[iface.name] == [kind, key_id]
+
+      @said[iface.name] = [kind, key_id]
+      emit(:security, { interface: iface.name, kind: kind, key_id: key_id }.compact)
     end
 
     def own_addresses
@@ -343,10 +427,13 @@ module RIP
       iface.send == :rip2 ? MULTICAST : iface.broadcast
     end
 
+    # The authentication entry a message is built with. With keys, a
+    # placeholder that holds the entry's place, signed on its way out.
     def auth_of(iface, version)
-      return nil unless iface.password && version >= 2
+      return nil unless iface.auth && version >= 2
+      return { type: :password, password: iface.password } if iface.password
 
-      { type: :password, password: iface.password }
+      { type: :crypto }
     end
 
     def normal(prefix)
