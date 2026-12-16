@@ -53,20 +53,23 @@ class FrrAuth_Test < Test::Unit::TestCase
     @lab&.stop
   end
 
-  # rip4rd with eth1's options, FRR with its interface lines; FRR's
-  # routes are kernel routes on ext0, redistributed.
+  # rip4rd with eth1's options, FRR with its interface lines. FRR's
+  # routes are addresses on ext0, its connected networks. As kernel
+  # routes redistributed, FRR once held none of them, and withdrew and
+  # sent again ext0's own network, as if ext0 had gone down and up
+  # (run 49763156609); an address comes back with its interface.
   def start(us, frr_interface, frr_global = [])
     @lab = Rip4rdLab.new('rip4r-a').namespaces('us', 'frr')
     @lab.link('us', 'eth1', '10.0.12.1/24', 'frr', 'eth1', '10.0.12.2/24')
     @lab.ip('frr', 'link add ext0 type dummy')
     @lab.ip('frr', 'addr add 198.51.100.1/24 dev ext0')
     @lab.ip('frr', 'link set ext0 up')
-    THEIRS.each { @lab.ip('frr', "route add #{_1} dev ext0") }
+    THEIRS.each { @lab.ip('frr', "addr add #{_1.sub('.0/', '.1/')} dev ext0") }
     @lab.rip4rd('us', { 'interfaces' => { 'eth1' => { 'address' => '10.0.12.1/24' }.merge(us) },
                         'redistribute' => OURS.map { { 'prefix' => _1 } } })
     @lab.frr('frr', [*frr_global, 'interface eth1', *frr_interface,
                      'router rip', 'network eth1', 'network ext0', 'passive-interface ext0',
-                     'redistribute kernel', 'timers basic 5 15 10'])
+                     'timers basic 5 15 10'])
   end
 
   def frr_routes = OURS.count { @lab.frr_route('frr', _1) }
