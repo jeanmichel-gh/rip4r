@@ -482,7 +482,7 @@ pull request with its tests, into `develop-rip4r`.
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Built, in two parts, below: #16, #17 |
-| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a built, #18; 6b built, #19; 6c opened as #20 |
+| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a built, #18; 6b built, #19; 6c built, #20; 6d opened as #21 |
 | `develop-rip4r` into `master` | After step 6 |
 | 7. routescope: the integration, then its views | Waits for the merge into `master` |
 | 8. rip-lab and rip-frr | Not started |
@@ -528,7 +528,7 @@ the wire against FRR, which is the step's gate.
 | 6a | `RIP::SecurityAssociation` and `RIP::KeyChain`: keyed MD5 and HMAC-SHA1, -256, -384 and -512, sign and verify, lifetimes and rollover; FRR's MD5 recordings and our own HMAC fixtures | Built, #18 |
 | 6b | The Router: keys on an interface, a non-decreasing sequence number per association, receipt by Key ID, the last sequence number per association and sender, lost connectivity (2.3.2 (6)), security events; the catalog's `key_id_unknown` and `seq_decreasing` in the functional tier | Built, #19 |
 | 6c | `rip4rd` and `rip4r-sim`: keys in the file, masked; the neighbor and faults with real digests; the fault matrix's two rows run | Built, #20 |
-| 6d | Password and MD5 on the wire against FRR's `ripd`, both ways, each a required check; HMAC recorded as unverified | Not started |
+| 6d | Password and MD5 on the wire against FRR's `ripd`, both ways, each a required check; HMAC recorded as unverified | Opened as #21 |
 
 ### Step 2, as built
 
@@ -931,10 +931,10 @@ Each has a test in `test/functional/keys_test.rb` or `faults_test.rb`.
   sequence number past the digest a receiver checks first. The
   functional tier now reaches both keyed entries; before them, the peer
   sends a signed message at the entry's last sequence number.
-- Open for 6d: 25 entries with a keyed digest's trailer pass RFC 2453's
-  512 octets (24 entries, the authentication entry, then 4 and 16 to 64
-  octets of trailer). RFC 4822 says nothing of it; what FRR's ripd
-  sends with MD5 and many routes is to be measured there.
+- 25 entries with a keyed digest's trailer pass 512 octets (24
+  entries, the authentication entry, then 4 and 16 to 64 octets of
+  trailer). RFC 4822 says nothing of it; 6d measured FRR and keeps a
+  signed message within 512 octets.
 - rip.md's "zero shown with split horizon off and stopped with it on"
   after route expiry is not understood here, and so not built as a
   test: the tests above show zero refused while routes live and taken
@@ -974,6 +974,41 @@ Each has a test in `test/functional/daemon_keys_test.rb`,
 - The fault matrix runs its two keyed rows against rip4rd, set up with
   that key: both discarded, as RFC 4822 2.3.2 expects
   (`docs/fault-matrix.md`).
+
+### Step 6d, as built
+
+`test/interop/frr_auth_test.rb` runs `rip4rd` and FRR's `ripd` in two
+namespaces with 60 routes more on each side, so the messages are full.
+Each case is a required check: CI sets `RIP4R_REQUIRE_FRR`.
+
+- Both learn every route with a password, and with MD5 on Key ID 7, in
+  FRR's default Authentication Data Length, 20, and its `auth-length
+  rfc`, 16, the one RFC 4822 2.4 gives and `rip4rd` sends. Each reads
+  the other's.
+- FRR 10.7.1 sends its request at start with no authentication entry,
+  on an interface with authentication too (`ripd.c`,
+  `rip_request_send`). `rip4rd` discards it as `auth_missing`, as RFC
+  2453 5.2 asks of a router that authenticates, and FRR learns our
+  routes from our next regular update. Its own updates are signed and
+  never refused. Seen in CI's first run of the test (run 49755039010).
+- A wrong password, a wrong MD5 key and a Key ID the other side lacks
+  are refused both ways: FRR counts them in its BadPackets, `rip4rd`
+  names `auth_failed` or `key_id_unknown` on the neighbor.
+- Measured with two FRR 10.7.1 containers (2026-12-16): with MD5, FRR
+  sends 23 routes a message, 504 octets, and counts a message of ours
+  of 24 routes, 524 octets, as bad, where it learns one of 23.
+  RFC 1058 3.1 limits a message to 512 octets; RFC 2453 counts 25
+  entries instead, and RFC 4822 says nothing of the trailer. The Router
+  now keeps a signed message within 512 octets: 23 routes with MD5 and
+  HMAC-SHA1, 22 with -256, 21 with -384 and -512
+  (`test/functional/keys_test.rb`). Before it, `rip4rd` sent 24, and FRR
+  learned none of a full message's routes.
+- HMAC-SHA1, -256, -384 and -512 are unverified against another router:
+  FRR has only `text` and `md5`. They rest on 6a's fixtures of our own
+  encoding, held to FIPS 198 computed by hand. A router that speaks
+  them, a release of one we can run, would verify them.
+- On receipt `rip4rd` still takes a message longer than 512 octets, as
+  RFC 2453 asks nothing else of it.
 
 ### The develop-rip4r branch, as it goes
 
@@ -1034,3 +1069,8 @@ Each has a test in `test/functional/daemon_keys_test.rb`,
   green; its push run green.
 - 2026-12-15: step 6c, keys in rip4rd and rip4r-sim, opened as #20
   into `develop-rip4r`.
+- 2026-12-15: #20 merged (ba1ea92) on the owner's word, pinned to its
+  head with every check green; its push run green.
+- 2026-12-16: step 6d, password and MD5 against FRR's `ripd`, opened
+  as #21 into `develop-rip4r`. With it step 6 is built, and
+  `develop-rip4r` is due to merge into `master`.

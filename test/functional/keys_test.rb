@@ -59,6 +59,33 @@ class Keys_Test < Test::Unit::TestCase
     end
   end
 
+  # With a keyed digest a message holds no more routes than fit in 512
+  # octets with its trailer (RFC 1058 3.1): FRR 10.7.1's ripd drops a
+  # longer one, and sends 23 routes a message with MD5 itself. Regular
+  # updates and the answer to a request for entries alike.
+  def test_a_signed_message_fits_in_512_octets
+    { md5: 23, sha1: 23, sha256: 22, sha384: 21, sha512: 21 }.each do |name, most|
+      key = { key_id: 3, algorithm: name, key: 'k' * 16 }
+      net([key])
+      60.times { @p.originate("10.70.#{_1}.0/24") }
+      @n.start
+      @n.advance(31)
+      assert_equal 61, @r.routes.count { _1.metric == 2 }, name
+      sizes = p_sent.map { [_1.encode.bytesize, _1.entries.size] }
+      assert_operator sizes.map(&:first).max, :<=, 512, name
+      assert_equal most, sizes.map(&:last).max, name
+
+      at = @n.now
+      request = Message.new(command: :request, version: 2, auth: { type: :crypto },
+                            entries: (0...30).map { { prefix: "10.70.#{_1}.0/24", metric: 16 } })
+      octets = SecurityAssociation.new(**key).sign(request, sequence: 1000)
+      @p.receive(Message.new(octets), interface: 'e1', source: '10.0.12.1', port: 520)
+      answer = p_sent(from: at).map { [_1.encode.bytesize, _1.entries.size] }
+      assert_equal [most, 30 - most], answer.map(&:last), name
+      assert_operator answer.map(&:first).max, :<=, 512, name
+    end
+  end
+
   # Sequence numbers from 0, one more each message, per Key ID; each
   # message verifies with the key alone.
   def test_what_is_sent

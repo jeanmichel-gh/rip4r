@@ -719,8 +719,16 @@ module RIP
     end
 
     # 25 entries a message, the authentication entry among them (3.6, 4.1).
+    # With a keyed digest, no more than fit in 512 octets with its trailer
+    # (RFC 1058 3.1; RFC 4822 says nothing of it): FRR 10.7.1's ripd drops
+    # a longer message as bad, and sends 23 routes with MD5 itself.
     def max_entries(iface, version)
-      Message::MAX_ENTRIES - (auth_of(iface, version) ? 1 : 0)
+      return Message::MAX_ENTRIES unless (auth = auth_of(iface, version))
+      return Message::MAX_ENTRIES - 1 unless auth[:type] == :crypto
+
+      sa, = iface.keys.for_send(wall)
+      room = Message::MAX_OCTETS - Codec::HEADER - Codec::ENTRY - Auth::Crypto::TRAILER.bytesize - (sa&.length || 0)
+      [Message::MAX_ENTRIES - 1, room / Codec::ENTRY].min
     end
 
     def chunks(entries, iface, version)
