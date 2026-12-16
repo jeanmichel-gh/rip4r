@@ -43,6 +43,42 @@ class FrrRip
   # test: update, timeout, garbage collection.
   TIMERS = '5 15 10'
   APPARMOR_PROFILES = '/sys/kernel/security/apparmor/profiles'
+  # A line that starts a block of FRR's configuration, and so ends
+  # `router rip`'s.
+  BLOCK = /\A(router|interface|key chain|exit\b)/
+
+  # The lines given under `router rip` that FRR's running configuration
+  # does not have there. FRR 10.5.1, configured through vtysh right after
+  # its daemons start, sometimes keeps `router rip` and drops the lines
+  # after it from some point on: 2 rounds of 60 in its container, and
+  # CI's run 49784036432, where `timers basic` was lost and ripd sent
+  # every 30 s.
+  def self.dropped(lines, running)
+    wanted = lines.drop_while { _1 != 'router rip' }.drop(1).take_while { !BLOCK.match?(_1) }
+    held = running.lines.map(&:strip).drop_while { _1 != 'router rip' }.drop(1).take_while { _1 != 'exit' }
+    wanted - held
+  end
+
+  # Sends the lines, then sends them again while FRR's running
+  # configuration lacks some under `router rip`, and says so on stderr.
+  # FRR takes a line it already has without change.
+  def self.configure_kept(lines, configure:, running:, within: 15, settle: 2)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + within
+    configure.call(lines)
+    loop do
+      gone = nil
+      settle_by = Process.clock_gettime(Process::CLOCK_MONOTONIC) + settle
+      until (gone = dropped(lines, running.call)).empty? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > settle_by
+        sleep 0.2
+      end
+      return if gone.empty?
+      raise "FRR's running configuration lacks #{gone.join(', ')} under router rip:\n#{running.call}" \
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      warn "FRR dropped #{gone.join(', ')} from router rip; its lines sent again"
+      configure.call(lines)
+    end
+  end
 
   def self.available?
     return [false, 'needs root for network namespaces'] unless Process.uid.zero?
@@ -158,8 +194,9 @@ class FrrRip
     start_daemon('ripd', nil)
     # Through vtysh, so the lines reach ripd whether mgmtd holds its
     # configuration or ripd does.
-    config("log file #{File.join(@dir, 'ripd.log')} debugging", 'debug rip events', 'debug rip packet',
-           'router rip', 'network veth0', 'network ext0', 'passive-interface ext0', "timers basic #{TIMERS}")
+    lines = ["log file #{File.join(@dir, 'ripd.log')} debugging", 'debug rip events', 'debug rip packet',
+             'router rip', 'network veth0', 'network ext0', 'passive-interface ext0', "timers basic #{TIMERS}"]
+    FrrRip.configure_kept(lines, configure: ->(l) { config(*l) }, running: -> { vtysh('show running-config') })
     raise "ripd did not take its configuration:\n#{vtysh('show running-config')}" \
       unless wait_for(10) { vtysh('show ip rip status').include?('veth0') }
   end

@@ -393,6 +393,14 @@ profile that allows only FRR's default paths, and the harness uses its
 own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
+FRR 10.5.1, configured through `vtysh` right after its daemons start,
+sometimes keeps `router rip` and drops the lines after it from some
+point on: 2 rounds of 60 in its container, none of 60 after a 2 s
+pause. Both harnesses therefore check FRR's running configuration and
+send the lines again while some under `router rip` are missing
+(`FrrRip.configure_kept`), and say so on stderr; sent again, the lines
+were kept in the 2 rounds of 100 that dropped them.
+
 `test/interop/daemon_test.rb`, `kernel_test.rb`, `links_test.rb`,
 `config_test.rb`, `capture_test.rb`, `sim_test.rb` and
 `fault_matrix_test.rb` need root but no FRR: `rip4rd` in namespaces, on
@@ -1092,3 +1100,8 @@ Each case is a required check: CI sets `RIP4R_REQUIRE_FRR`.
   image opened as #24 into `develop-rip4r`. routescope's integration
   builds from `master`, so the image reaches it only by a merge into
   `master`.
+- 2026-12-16: #24 merged (42239d4) on the owner's word; its push run
+  failed `frr_auth_test`'s MD5 case again, now with every route learned
+  and FRR's updates every 30 s: FRR had dropped `timers basic`.
+  `develop-rip4r` into `master` opened as #25 and held. The harness's
+  check of FRR's configuration opened into `develop-rip4r`.

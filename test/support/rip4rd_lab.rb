@@ -122,7 +122,8 @@ class Rip4rdLab
     [['mgmtd', nil], ['zebra', File.join(etc, 'zebra.conf')], ['ripd', nil]].each do |daemon, conf|
       sh "ip netns exec #{inst} #{FrrRip::FRR}/#{daemon} -N #{inst} -d #{"-f #{conf} " if conf}-i #{run}/#{daemon}.pid"
     end
-    configure(name, ["log file #{log} debugging", 'debug rip events', 'debug rip packet', *lines])
+    FrrRip.configure_kept(["log file #{log} debugging", 'debug rip events', 'debug rip packet', *lines],
+                          configure: ->(l) { configure(name, l) }, running: -> { vtysh(name, 'show running-config') })
     ifaces = lines.filter_map { _1[/\Anetwork ([a-z]\S*)\z/, 1] }
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
     until ifaces.all? { vtysh(name, 'show ip rip status').include?(_1) }
