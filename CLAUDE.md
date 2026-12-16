@@ -66,8 +66,9 @@ EIGRP and PIM-SM start.
 - A fix needed on `master` before then goes back to `develop-rip4r` by a pull
   request from `master` into `develop-rip4r`, with a merge commit. None is
   expected.
-- routescope's integration (step 7) waits for the merge into `master`:
-  a routescope pin must be reachable from upstream `master`. An image
+- routescope's integration (step 7) builds from `master`: a routescope
+  pin must be reachable from upstream `master`, and vm-update builds
+  `:latest` from `~/rip4r` on `master`. An image
   of `develop-rip4r` on ospflab is a branch image, `rip4r:SHORTSHA`, from
   `~/routescope/tools/vm-build rip4r develop-rip4r --for PURPOSE`.
 
@@ -134,6 +135,9 @@ rip/sim/            rip4r-sim, split as bfd4r-sim: config.rb (the file),
                     server.rb (the program); its thread is
                     rip/runtime/loop.rb
 exe/                the programs
+Dockerfile          the images routescope builds: rip4r (rip4rd,
+                    rip4r-cli, rip4r-sim), rip4r-capture, and a test
+                    stage that runs the unit tier
 test/unit/          the unit tier: one test file per source file
                     test/run_unit.rb runs them in one Ruby,
                     test/run_alone.rb each in its own
@@ -389,6 +393,14 @@ profile that allows only FRR's default paths, and the harness uses its
 own; CI unloads the profile on its runner. On ospflab the profile is
 loaded, so the tier omits there unless the owner unloads it.
 
+FRR 10.5.1, configured through `vtysh` right after its daemons start,
+sometimes keeps `router rip` and drops the lines after it from some
+point on: 2 rounds of 60 in its container, none of 60 after a 2 s
+pause. Both harnesses therefore check FRR's running configuration and
+send the lines again while some under `router rip` are missing
+(`FrrRip.configure_kept`), and say so on stderr; sent again, the lines
+were kept in the 2 rounds of 100 that dropped them.
+
 `test/interop/daemon_test.rb`, `kernel_test.rb`, `links_test.rb`,
 `config_test.rb`, `capture_test.rb`, `sim_test.rb` and
 `fault_matrix_test.rb` need root but no FRR: `rip4rd` in namespaces, on
@@ -482,9 +494,9 @@ pull request with its tests, into `develop-rip4r`.
 | 3. `Fault` and `Behaviour`, the functional tier | Built, #7 |
 | 4. `rip4rd` and `rip4r-cli`, netlink, `rip4r capture`; the wire check and the mixed-vendor test with FRR's `ripd` | In seven parts, below; 4a built, #8; 4b, #9; 4c, #10; 4d, #11 and #12; 4e, #13; 4f, #14; 4g, #15 |
 | 5. `rip4r-sim` and the fault matrix against `rip4rd` | Built, in two parts, below: #16, #17 |
-| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; 6a built, #18; 6b built, #19; 6c built, #20; 6d opened as #21 |
-| `develop-rip4r` into `master` | After step 6 |
-| 7. routescope: the integration, then its views | Waits for the merge into `master` |
+| 6. Cryptographic authentication: keyed MD5, HMAC-SHA1, then SHA-256 to 512; several security associations | In four parts, below; Built, in four parts, below: #18, #19, #20, #21 |
+| `develop-rip4r` into `master` | Done, #22 (0a12952) |
+| 7. routescope: the integration, then its views | The image opened as #24, for the integration |
 | 8. rip-lab and rip-frr | Not started |
 | 9. RIPng: the daemon, next hops, MTU, `ripngd` both ways | Not started |
 | 10. FRR's behaviour: its column of the fault matrix | Last; may be deferred or skipped |
@@ -528,7 +540,7 @@ the wire against FRR, which is the step's gate.
 | 6a | `RIP::SecurityAssociation` and `RIP::KeyChain`: keyed MD5 and HMAC-SHA1, -256, -384 and -512, sign and verify, lifetimes and rollover; FRR's MD5 recordings and our own HMAC fixtures | Built, #18 |
 | 6b | The Router: keys on an interface, a non-decreasing sequence number per association, receipt by Key ID, the last sequence number per association and sender, lost connectivity (2.3.2 (6)), security events; the catalog's `key_id_unknown` and `seq_decreasing` in the functional tier | Built, #19 |
 | 6c | `rip4rd` and `rip4r-sim`: keys in the file, masked; the neighbor and faults with real digests; the fault matrix's two rows run | Built, #20 |
-| 6d | Password and MD5 on the wire against FRR's `ripd`, both ways, each a required check; HMAC recorded as unverified | Opened as #21 |
+| 6d | Password and MD5 on the wire against FRR's `ripd`, both ways, each a required check; HMAC recorded as unverified | Built, #21 |
 
 ### Step 2, as built
 
@@ -1074,3 +1086,22 @@ Each case is a required check: CI sets `RIP4R_REQUIRE_FRR`.
 - 2026-12-16: step 6d, password and MD5 against FRR's `ripd`, opened
   as #21 into `develop-rip4r`. With it step 6 is built, and
   `develop-rip4r` is due to merge into `master`.
+- 2026-12-16: #21 merged (3a48450) on the owner's word, pinned to its
+  head with every check green. Its push run failed one interop case:
+  FRR's kernel routes, redistributed, were gone after `ext0` went down
+  and up in FRR's setup. A rerun passed.
+- 2026-12-16: `develop-rip4r` merged into `master` as #22 (0a12952),
+  on the owner's word, by the parent session.
+- 2026-12-16: the test fix, FRR's routes as addresses on `ext0`,
+  opened as #23 into `develop-rip4r`; merged (05d8439) on the owner's
+  word, its push run green. `master` keeps the old test until the next
+  merge.
+- 2026-12-16: step 7 needs images, and rip4r had no Dockerfile; the
+  image opened as #24 into `develop-rip4r`. routescope's integration
+  builds from `master`, so the image reaches it only by a merge into
+  `master`.
+- 2026-12-16: #24 merged (42239d4) on the owner's word; its push run
+  failed `frr_auth_test`'s MD5 case again, now with every route learned
+  and FRR's updates every 30 s: FRR had dropped `timers basic`.
+  `develop-rip4r` into `master` opened as #25 and held. The harness's
+  check of FRR's configuration opened into `develop-rip4r`.
