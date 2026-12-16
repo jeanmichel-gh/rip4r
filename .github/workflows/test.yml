@@ -51,6 +51,27 @@ jobs:
         # A file that leans on another file's require fails here.
         run: bundle exec ruby test/run_alone.rb
 
+  # The image: the unit tier in its test stage, then the capture helper
+  # on a recorded session and each program's help in the runtime image.
+  # routescope builds rip4r and rip4r-capture from this file.
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: The unit tier in the image
+        run: docker build --target test .
+      - name: The capture helper on a recorded session
+        run: |
+          docker build -q --target capture -t rip4r-capture:ci .
+          docker run --rm -v "$PWD/test/fixtures:/f:ro" rip4r-capture:ci capture -r /f/frr-md5.pcap -c 1 > out.jsonl
+          grep -q '"capture"' out.jsonl && grep -q '"summary":"RIPv2' out.jsonl
+      - name: The programs in the runtime image
+        run: |
+          docker build -q -t rip4r:ci .
+          for p in rip4rd rip4r-cli rip4r-sim; do out=$(docker run --rm --entrypoint $p rip4r:ci -h); echo "${out%%$'\n'*}"; done
+
   # The interop tier (routescope protocol-conventions.md, amendment 1,
   # stage 1): the codec's wire check against FRR's ripd, natively, in
   # network namespaces, as root. test/support/frr_rip.rb has the harness,
