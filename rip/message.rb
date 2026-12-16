@@ -53,6 +53,10 @@ module RIP
     # The most entries a message holds, the authentication entry counted
     # (RFC 2453 3.6: "between 1 and 25"; 4.1: "at most, 24" with it).
     MAX_ENTRIES = 25
+    # The most octets a message holds, UDP and IP headers not counted
+    # (RFC 1058 3.1). RFC 2453 counts entries instead; a keyed digest's
+    # trailer comes after them, and the Router keeps it within this.
+    MAX_OCTETS = 512
 
     attr_reader :version, :must_be_zero, :auth, :entries, :extra
 
