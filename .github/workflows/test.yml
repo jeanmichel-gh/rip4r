@@ -1,0 +1,92 @@
+name: test
+
+# Each commit runs once: a pull request's commits through pull_request,
+# master and develop-rip4r through push (CLAUDE.md, "Branches"). A newer push
+# to a pull request cancels its older run; a run on master or develop-rip4r
+# is never cancelled. As bfd4r's and ldp4r's, with develop-rip4r beside
+# master.
+on:
+  push:
+    branches: [master, develop-rip4r]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || ((github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop-rip4r') && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/develop-rip4r' }}
+
+jobs:
+  # The unit tier. Branch protection requires each of ruby 3.2 to 4.0
+  # on master and develop-rip4r. The interop tier, against FRR's ripd, is
+  # the job after it.
+  ruby:
+    name: ruby ${{ matrix.ruby }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Quote versions: unquoted, YAML reads 4.0 as the number 4.
+        # From the gemspec's required_ruby_version, 3.2, to the newest.
+        ruby: ['3.2', '3.3', '3.4', '4.0']
+        experimental: [false]
+        include:
+          - ruby: head
+            experimental: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Unit tests
+        run: bundle exec ruby test/run_unit.rb
+      - name: Unit tests with frozen string literals
+        # Catches code that mutates a string literal before Ruby freezes them.
+        run: bundle exec ruby --enable-frozen-string-literal test/run_unit.rb
+      - name: Functional tests
+        run: bundle exec ruby test/run_functional.rb
+      - name: Each unit and functional test file alone
+        # A file that leans on another file's require fails here.
+        run: bundle exec ruby test/run_alone.rb
+
+  # The interop tier (routescope protocol-conventions.md, amendment 1,
+  # stage 1): the codec's wire check against FRR's ripd, natively, in
+  # network namespaces, as root. test/support/frr_rip.rb has the harness,
+  # after isis's interop-frr job.
+  interop:
+    name: interop (root, FRR's ripd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Install FRR, iproute2 and tcpdump
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq frr iproute2 tcpdump
+      - name: FRR version
+        run: /usr/lib/frr/ripd --version | head -1
+      # Ubuntu ships an AppArmor profile for ripd that allows only FRR's
+      # default paths, so a ripd started with -N in its own directories
+      # cannot write its pid file. The runner is thrown away after the
+      # job, so unload the profile, as isis's job does for isisd.
+      - name: Unload the ripd AppArmor profile
+        run: |
+          if [ -f /etc/apparmor.d/ripd ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/ripd
+            echo "ripd profile unloaded"
+          else
+            echo "no ripd profile"
+          fi
+          sudo grep '^ripd ' /sys/kernel/security/apparmor/profiles || echo "ripd not confined"
+      - name: Interop tests against FRR
+        run: sudo env "PATH=$PATH" RIP4R_REQUIRE_FRR=1 bundle exec rake interop
+      # What FRR this job ran (amendment 1, rule 5).
+      - name: FRR that ran
+        if: always()
+        run: |
+          docker images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' 2>/dev/null | grep -i frr || echo "no FRR image"
+          dpkg-query -W -f='native frr ${Version}\n' frr 2>/dev/null || echo "no native FRR"
