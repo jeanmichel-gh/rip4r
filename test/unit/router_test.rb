@@ -321,6 +321,60 @@ class Router_Test < Test::Unit::TestCase
     assert_equal [[0.0, :add], [0.0, :down]], kinds('10.0.12.0/24')
   end
 
+  # :down says why, one of REASONS: each test below is one place a
+  # deletion starts.
+  def reason(prefix)
+    @events.filter_map { |_, type, d| d[:reason] if type == :down && d[:prefix] == prefix }
+  end
+
+  def test_down_says_the_timeout
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    at(180)
+    assert_equal [:timeout], reason('10.9.0.0/16')
+  end
+
+  def test_down_says_unreachable_and_a_later_cause_does_not_change_it
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    hear([{ prefix: '10.9.0.0/16', metric: 16 }])
+    @r.interface_down('e1')
+    assert_equal [:unreachable], reason('10.9.0.0/16')
+  end
+
+  def test_down_says_the_interface
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    @r.interface_down('e1')
+    assert_equal [:interface_down], reason('10.9.0.0/16')
+    assert_equal [:interface_down], reason('10.0.12.0/24')
+  end
+
+  def test_down_says_withdrawn_and_cleared
+    @r.originate('10.7.0.0/16')
+    @r.withdraw('10.7.0.0/16')
+    assert_equal [:withdrawn], reason('10.7.0.0/16')
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    @r.clear
+    assert_equal [:cleared], reason('10.9.0.0/16')
+  end
+
+  def test_only_down_has_a_reason_and_each_is_in_reasons
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    at(300)
+    with = @events.select { |_, _, d| d.is_a?(Hash) && d.key?(:reason) }
+    assert_equal [:down], with.map { _2 }.uniq
+    assert_empty with.map { _3[:reason] } - RIP::Router::REASONS
+  end
+
+  def test_rows_give_the_running_timer_and_its_seconds_left
+    hear([{ prefix: '10.9.0.0/16', metric: 1 }])
+    at(50)
+    row = -> { @r.rows.find { _1[:prefix] == '10.9.0.0/16' } }
+    assert_equal [:timeout, 130.0], row.call.values_at(:timer, :expires_in)
+    at(200)
+    assert_equal [:garbage, 100.0], row.call.values_at(:timer, :expires_in)
+    refute row.call.key?(:garbage)
+    refute @r.rows.find { _1[:kind] == :connected }.key?(:timer)
+  end
+
   # --- output: regular and triggered updates (3.8, 3.10.1) ---
 
   def test_start_asks_every_interface_for_the_whole_table

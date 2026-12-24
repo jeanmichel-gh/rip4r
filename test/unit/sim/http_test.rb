@@ -54,7 +54,7 @@ class SimHttp_Test < Test::Unit::TestCase
     assert_equal 200, s
     assert_equal 'X-RIP4R: routescope', a[:post_header]
     assert_equal %w[/api/behave /api/fault /api/neighbor /api/routes /api/send /api/stop], a[:actions].keys
-    assert_equal %w[/api/catalog /api/events /api/received /api/sent /api/status], a[:reads]
+    assert_equal %w[/api/catalog /api/events /api/info /api/received /api/sent /api/status], a[:reads]
   end
 
   def test_reads_run_on_the_loop
@@ -62,6 +62,31 @@ class SimHttp_Test < Test::Unit::TestCase
       assert_equal 200, @http.handle('GET', path)[0], path
     end
     assert_equal 5, @calls
+  end
+
+  # rip4rd's api.info, in its shape, for routescope's contract.
+  def test_info
+    s, info = @http.handle('GET', '/api/info')
+    assert_equal 200, s
+    assert_equal ['GET /api/catalog', 'GET /api/events', 'GET /api/info', 'GET /api/received', 'GET /api/sent',
+                  'GET /api/status', 'POST /api/behave', 'POST /api/fault', 'POST /api/neighbor', 'POST /api/routes',
+                  'POST /api/send', 'POST /api/stop'], info[:methods]
+    assert_equal [RIP::VERSION, 1], info.values_at(:version, :api)
+    assert_equal (Sim::Injector::EVENT_KINDS | [:overflow]).map(&:to_s), info[:event_kinds]
+    @http.handle('POST', '/api/neighbor', POST, '{}')
+    assert_equal @http.injector.events.seq, @http.handle('GET', '/api/info')[1][:event_seq]
+    assert_equal 405, @http.handle('POST', '/api/info', POST, '{}')[0]
+  end
+
+  # A learned route's seconds left, not a reading of the sim's clock.
+  def test_status_gives_seconds_left
+    @http.handle('POST', '/api/neighbor', POST, '{}')
+    router = @http.injector.instance_variable_get(:@neighbor)[:router]
+    router.receive(RIP::Message.new(command: :response, version: 2, entries: [{ prefix: '10.9.0.0/16', metric: 1 }]),
+                   interface: 'eth1', source: '10.0.12.1')
+    row = @http.handle('GET', '/api/status')[1][:neighbor][:routes].find { _1[:prefix] == '10.9.0.0/16' }
+    assert_equal [:timeout, 180.0], row.values_at(:timer, :expires_in)
+    refute row.key?(:timeout)
   end
 
   # routescope docs/design/rip.md, "The injector": without the header,

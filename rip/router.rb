@@ -48,10 +48,15 @@ module RIP
   # The events a kernel writer needs are :add, :change, :down and :gone.
   # A route is in service while its metric is below 16: :add puts it in,
   # :change moves it, :down takes it out and :gone is its removal from
-  # the table, 120 s after :down (3.8). :finding carries what
+  # the table, 120 s after :down (3.8). :down says why in reason, one of
+  # REASONS. :finding carries what
   # RIP::Validation found in a received message.
   class Router
     INFINITY = 16
+    # Why a route starts its deletion: its timeout, a metric 16 from the
+    # router it came from, its interface stopped, a local route withdrawn,
+    # or clear.
+    REASONS = %i[timeout unreachable interface_down withdrawn cleared].freeze
     MULTICAST = '224.0.0.9'
     BROADCAST = '255.255.255.255'
 
@@ -272,6 +277,19 @@ module RIP
       @said.delete(name)
     end
 
+    # The routes for a reader: each one's running timer by name, and the
+    # seconds it has left, in place of when it is due on our own clock.
+    def rows
+      routes.map do |r|
+        h = r.to_hash.except(:timeout, :garbage)
+        if (timer = r.garbage || r.timeout)
+          h[:timer] = r.garbage ? :garbage : :timeout
+          h[:expires_in] = [timer.due - now, 0].max.round(3)
+        end
+        h
+      end
+    end
+
     # An interface, and its network as a connected route at its cost
     # (3.4: "The metric for a directly-connected network is set to the
     # cost of that network").
@@ -290,7 +308,7 @@ module RIP
     # their deletion (3.8), so the other interfaces are told.
     def interface_down(name)
       iface = @interfaces.delete(name) or raise ArgumentError, "no interface #{name}"
-      @routes.each_value { |r| delete(r) if r.interface == iface.name }
+      @routes.each_value { |r| delete(r, :interface_down) if r.interface == iface.name }
     end
 
     # A route RIP did not learn, a redistributed static or kernel route,
@@ -308,7 +326,7 @@ module RIP
       r = @routes[normal(prefix)]
       raise ArgumentError, "no local route #{prefix}" unless r&.local?
 
-      delete(r)
+      delete(r, :withdrawn)
     end
 
     # Ask every neighbor for its table, and start the update timer
@@ -335,7 +353,7 @@ module RIP
     # again (3.9.1). A route in deletion takes any lower metric, so the
     # answers bring the routes back at once. Local routes stay.
     def clear
-      @routes.each_value { |r| delete(r) unless r.local? }
+      @routes.each_value { |r| delete(r, :cleared) unless r.local? }
       ask_tables if @started
     end
 
@@ -498,15 +516,15 @@ module RIP
       route.refreshed = now
       route.timeout = @scheduler.after(@timers[:timeout]) do
         @counters[:timeouts] += 1
-        delete(route)
+        delete(route, :timeout)
       end
     end
 
     # The deletion process (3.8): metric 16, the garbage-collection
     # timer, the change flag, a triggered update. It starts "only when
     # the metric is first set to infinity" (3.9.2): a route already in
-    # deletion keeps its deadline, whatever asks again.
-    def delete(route)
+    # deletion keeps its deadline, and its reason, whatever asks again.
+    def delete(route, reason)
       return if route.deleting?
 
       route.timeout&.cancel
@@ -517,7 +535,7 @@ module RIP
         @routes.delete(route.prefix) if @routes[route.prefix].equal?(route)
         emit(:gone, route.to_hash.except(:garbage))
       end
-      emit(:down, route.to_hash)
+      emit(:down, route.to_hash.merge(reason: reason))
       trigger
     end
 
@@ -591,7 +609,7 @@ module RIP
       route.from = from
       route.tag = tag
       if metric >= INFINITY
-        delete(route)
+        delete(route, :unreachable)
       else
         route.metric = metric
         route.changed = true
