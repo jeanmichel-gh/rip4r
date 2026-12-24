@@ -363,7 +363,7 @@ module RIP
 
         r = @neighbor[:router]
         { interface: @interface, behaviour: @neighbor[:behaviour]&.name, advertised: @neighbor[:routes].values,
-          routes: r.routes.map(&:to_hash), counters: r.counters.dup, next_update: r.next_update&.round(3),
+          routes: r.rows, counters: r.counters.dup, next_update: r.next_update&.round(3),
           **r.interfaces[@interface].to_hash.slice(:auth, :keys) }
       end
 

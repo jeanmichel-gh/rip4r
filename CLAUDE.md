@@ -1105,3 +1105,8 @@ Each case is a required check: CI sets `RIP4R_REQUIRE_FRR`.
   and FRR's updates every 30 s: FRR had dropped `timers basic`.
   `develop-rip4r` into `master` opened as #25 and held. The harness's
   check of FRR's configuration opened into `develop-rip4r`.
+- 2026-12-24: what routescope's views read (its
+  `docs/design/rip-views.md`, question 1): `GET /api/info` in
+  rip4r-sim, `expires_in` in its status, and a `reason` on a route's
+  `down`, opened into `develop-rip4r`; then `develop-rip4r` into
+  `master`, for routescope's pin.

@@ -50,8 +50,8 @@ module RIP
     # too slowly, gets an overflow event saying how many it lost, as
     # bgp4rd's do: a quiet stream and a lossy one must not look alike.
     class Events
-      # rip4rd's kinds: route, a route's add, change, down and gone
-      # (rip.md, "The daemon"); finding, what RIP::Validation found in a
+      # rip4rd's kinds: route, a route's add, change, down (with its
+      # reason, Router::REASONS) and gone (rip.md, "The daemon"); finding, what RIP::Validation found in a
       # message; neighbor, a router first heard; config, what the file or
       # an API call changed; kernel, what the kernel refused, and a
       # refused route taken at last; security, an interface with keys
