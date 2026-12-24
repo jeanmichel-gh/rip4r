@@ -200,15 +200,9 @@ module RIP
 
       # show.routes: each route, its timer as seconds left.
       def routes
-        @router.routes.map do |r|
-          h = r.to_hash.except(:timeout, :garbage)
-          timer = r.garbage || r.timeout
-          if timer
-            h[:timer] = r.garbage ? :garbage : :timeout
-            h[:expires_in] = [timer.due - now, 0].max.round(3)
-          end
-          h[:changed] = r.changed ? true : false
-          h[:kernel] = @writer.state(r.prefix) if @writer
+        @router.rows.map do |h|
+          h[:changed] ||= false
+          h[:kernel] = @writer.state(h[:prefix]) if @writer
           h
         end
       end

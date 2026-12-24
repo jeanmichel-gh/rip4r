@@ -62,7 +62,8 @@ fix answers 400, a state that refuses it now 409, both with
 | `POST /api/behave` | switch the running neighbor to a script (`name`, `after`, `period`, `prefix`, `metric`) |
 | `POST /api/routes` | `add` routes to what the neighbor advertises, or change their metric and tag, and `withdraw` prefixes |
 | `POST /api/stop` | end the script and the neighbor; with `script` true, the script only |
-| `GET /api/status` | the version, the interface and address, and the neighbor: its script, what it advertises, its table and counters |
+| `GET /api/info` | the version, the API number, every path as `GET /api/status` or `POST /api/fault`, the event kinds and the last event's number: `rip4rd`'s `api.info`, in its shape |
+| `GET /api/status` | the version, the interface and address, and the neighbor: its script, what it advertises, its table, each route with its `timer` and the seconds left (`expires_in`) as `rip4rd`'s `show.routes`, and its counters |
 | `GET /api/sent` | messages sent: by `send`, by fault, and by the neighbor |
 | `GET /api/received` | messages received on the neighbor's socket, those that did not decode, the last 100 |
 | `GET /api/catalog` | the actions, the fault catalog and the behaviours |
@@ -140,6 +141,6 @@ What RFC 2453 expects of the receiver in each case is in
 
 In `rip4rd`'s shape: `send`, `fault`, `neighbor`, `behave`, `routes`,
 `stop`, and from the neighbor's Router, `route` (a route of its table
-added, changed, down or gone), `finding` (what it found in what it
+added, changed, down with its `reason`, or gone), `finding` (what it found in what it
 heard) and `security` (no key to send with yet, or the last used past
 its lifetime); `overflow` when a reader falls behind.
