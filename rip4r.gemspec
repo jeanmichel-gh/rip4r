@@ -8,7 +8,7 @@ Gem::Specification.new do |s|
   s.description = 'A pure Ruby library to build, parse and send RIP-1, RIP-2 (RFC 2453, 4822) ' \
                   'and RIPng (RFC 2080), valid or not, for routing labs and protocol tests.'
   s.homepage = 'https://github.com/jeanmichel-gh/rip4r'
-  s.license = 'GPL-3.0-or-later'
+  s.license = 'BSD-2-Clause'
   s.require_paths = ['.']
   s.bindir = 'exe'
   s.executables = %w[rip4rd rip4r-cli rip4r rip4r-sim]

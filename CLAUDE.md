@@ -230,10 +230,9 @@ docs/               building-objects.md, then daemon.md, sim.md,
   `--enable-frozen-string-literal`. An octet buffer is `String.new`,
   which is binary, never `+''`.
 - Two space indent.
-- A new Ruby file starts with the GPL header of `rip/message.rb`, with
-  "This file is part of RIP4R". The license for now is GPL 3 or later,
-  until the owner reviews the licenses of all the repositories
-  together.
+- A new Ruby file starts with the header of `rip/message.rb`, with
+  "This file is part of RIP4R". The license is BSD 2-Clause
+  (the owner, 2027-01-01, for every protocol repository).
 
 ## Time and execution
 
